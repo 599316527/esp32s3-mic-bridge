@@ -18,6 +18,8 @@
 
 static const char *TAG = "micbridge";
 
+typedef enum { LED_RED, LED_BLUE, LED_GREEN } playback_led_t;
+
 void app_main(void)
 {
     uint32_t flash_bytes;
@@ -41,7 +43,9 @@ void app_main(void)
     };
     led_strip_handle_t strip;
     ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &strip));
-    ESP_ERROR_CHECK(led_strip_clear(strip));
+    const uint32_t brightness = 16;
+    ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, brightness, 0, 0));
+    ESP_ERROR_CHECK(led_strip_refresh(strip));
 
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(audio_stream_init());
@@ -49,20 +53,28 @@ void app_main(void)
     ESP_ERROR_CHECK(ble_audio_init());
     ESP_LOGI(TAG, "USB microphone ready: 16000 Hz / mono / PCM16; PSRAM buffer: 4 MB");
     stream_state_t previous = STREAM_IDLE;
+    playback_led_t previous_color = LED_RED;
 
     while (1) {
         const stream_core_t state = audio_stream_status();
-        const bool failed = state.state == STREAM_FAILED;
-        const bool playing = state.state == STREAM_PLAYING;
-        ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, failed ? 16 : 0,
-                                           playing ? 16 : 0, failed || playing ? 0 : 8));
-        ESP_ERROR_CHECK(led_strip_refresh(strip));
+        const bool loading = state.state == STREAM_BUFFERING &&
+            (state.playback_requested ||
+             (state.buffered < state.prefill_bytes && state.received < state.total));
+        const playback_led_t color = state.state == STREAM_PLAYING ? LED_GREEN :
+                                     loading ? LED_BLUE : LED_RED;
+        if (color != previous_color) {
+            ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, color == LED_RED ? brightness : 0,
+                                               color == LED_GREEN ? brightness : 0,
+                                               color == LED_BLUE ? brightness : 0));
+            ESP_ERROR_CHECK(led_strip_refresh(strip));
+            previous_color = color;
+        }
         if (state.state != previous) {
             ESP_LOGI(TAG, "state=%s played=%" PRIu32 "/%" PRIu32 " underruns=%" PRIu32 " %s",
                      stream_state_name(state.state), state.played, state.total,
                      state.underruns, state.error);
             previous = state.state;
         }
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }

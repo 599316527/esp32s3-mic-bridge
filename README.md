@@ -14,8 +14,9 @@ device's USB serial number, in uppercase hexadecimal.
   independently of whether the computer is capturing the USB microphone.
 - No router credentials, network authentication, or additional modules are needed.
 - Startup logs show the ESP-IDF version and detected memory sizes.
-- PSRAM is tested during startup. GPIO48 is blue when ready, green while
-  playing, and red after a failed session.
+- PSRAM is tested during startup. The GPIO48 RGB LED is red while stopped,
+  paused, or waiting to play, blue while preloading or recovering from an
+  underrun, and green during playback.
 
 Connect the native USB data port to use `BridgeMic-XXXX` on macOS.
 Playback uses a 1 ms device clock independent of USB
