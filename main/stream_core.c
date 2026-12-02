@@ -1,0 +1,171 @@
+#include "stream_core.h"
+
+#include <string.h>
+
+void stream_core_init(stream_core_t *stream, uint8_t *data, size_t capacity)
+{
+    *stream = (stream_core_t){
+        .data = data,
+        .capacity = capacity,
+        .prefill_bytes = AUDIO_PREFILL_BYTES,
+        .error = "",
+    };
+}
+
+stream_result_t stream_core_set_prefill_seconds(stream_core_t *stream, uint32_t seconds)
+{
+    if (seconds < AUDIO_MIN_PREFILL_SECONDS || seconds > AUDIO_MAX_PREFILL_SECONDS) {
+        return STREAM_INVALID;
+    }
+    if (stream->state == STREAM_BUFFERING || stream->state == STREAM_ARMED ||
+        stream->state == STREAM_PLAYING || stream->state == STREAM_PAUSED) {
+        return STREAM_CONFLICT;
+    }
+    stream->prefill_bytes = AUDIO_BYTES_PER_SECOND * seconds;
+    return STREAM_OK;
+}
+
+stream_result_t stream_core_begin(stream_core_t *stream, uint32_t total)
+{
+    if (total == 0 || total % 2 != 0 || total > INT32_MAX) {
+        return STREAM_INVALID;
+    }
+    if (stream->state == STREAM_PLAYING || stream->state == STREAM_ARMED ||
+        stream->state == STREAM_BUFFERING || stream->state == STREAM_PAUSED) {
+        return STREAM_CONFLICT;
+    }
+    stream->session++;
+    stream->total = total;
+    stream->received = stream->played = stream->underruns = 0;
+    stream->head = stream->buffered = 0;
+    stream->playback_requested = false;
+    stream->state = STREAM_BUFFERING;
+    stream->error = "";
+    return STREAM_OK;
+}
+
+stream_result_t stream_core_append(stream_core_t *stream, const uint8_t *data,
+                                   size_t size, uint32_t offset)
+{
+    if (stream->state != STREAM_BUFFERING && stream->state != STREAM_ARMED &&
+        stream->state != STREAM_PLAYING && stream->state != STREAM_PAUSED) {
+        return STREAM_CONFLICT;
+    }
+    if (offset != stream->received || size == 0 || size % 2 != 0 ||
+        size > stream->total - stream->received) {
+        return STREAM_INVALID;
+    }
+    if (size > stream->capacity - stream->buffered) {
+        return STREAM_FULL;
+    }
+    const size_t tail = (stream->head + stream->buffered) % stream->capacity;
+    const size_t first = size < stream->capacity - tail ? size : stream->capacity - tail;
+    memcpy(stream->data + tail, data, first);
+    memcpy(stream->data, data + first, size - first);
+    stream->buffered += size;
+    stream->received += size;
+    return STREAM_OK;
+}
+
+stream_result_t stream_core_arm(stream_core_t *stream)
+{
+    if (stream->state != STREAM_BUFFERING) {
+        return STREAM_CONFLICT;
+    }
+    const size_t remaining = stream->total - stream->played;
+    const size_t required = remaining < stream->prefill_bytes ?
+                            remaining : stream->prefill_bytes;
+    if (stream->buffered < required) {
+        return STREAM_INVALID;
+    }
+    stream->playback_requested = true;
+    stream->state = STREAM_ARMED;
+    return STREAM_OK;
+}
+
+stream_result_t stream_core_pause(stream_core_t *stream)
+{
+    if (!stream->playback_requested ||
+        (stream->state != STREAM_BUFFERING && stream->state != STREAM_ARMED &&
+         stream->state != STREAM_PLAYING)) {
+        return STREAM_CONFLICT;
+    }
+    stream->state = STREAM_PAUSED;
+    return STREAM_OK;
+}
+
+stream_result_t stream_core_resume(stream_core_t *stream)
+{
+    if (stream->state != STREAM_PAUSED) {
+        return STREAM_CONFLICT;
+    }
+    const size_t remaining = stream->total - stream->played;
+    const size_t required = remaining < stream->prefill_bytes ?
+                            remaining : stream->prefill_bytes;
+    stream->state = stream->buffered >= required ? STREAM_ARMED : STREAM_BUFFERING;
+    return STREAM_OK;
+}
+
+void stream_core_usb(stream_core_t *stream, bool active)
+{
+    stream->usb_active = active;
+}
+
+void stream_core_render(stream_core_t *stream, uint8_t *output, size_t size)
+{
+    memset(output, 0, size);
+    if (stream->state == STREAM_ARMED ||
+        (stream->state == STREAM_BUFFERING && stream->playback_requested)) {
+        const size_t remaining = stream->total - stream->played;
+        const size_t required = remaining < stream->prefill_bytes ?
+                                remaining : stream->prefill_bytes;
+        if (stream->buffered < required) {
+            return;
+        }
+        stream->state = STREAM_PLAYING;
+        stream->error = "";
+    }
+    if (stream->state != STREAM_PLAYING) {
+        return;
+    }
+    const size_t remaining = stream->total - stream->played;
+    const size_t count = size < remaining ? size : remaining;
+    if (stream->buffered < count) {
+        stream->underruns++;
+        stream->state = STREAM_BUFFERING;
+        stream->error = "Audio buffer underrun; waiting for prebuffer";
+        return;
+    }
+    const size_t first = count < stream->capacity - stream->head ?
+                         count : stream->capacity - stream->head;
+    memcpy(output, stream->data + stream->head, first);
+    memcpy(output + first, stream->data, count - first);
+    stream->head = (stream->head + count) % stream->capacity;
+    stream->buffered -= count;
+    stream->played += count;
+    if (stream->played == stream->total) {
+        stream->state = STREAM_DONE;
+    }
+}
+
+void stream_core_stop(stream_core_t *stream)
+{
+    stream->state = STREAM_IDLE;
+    stream->buffered = 0;
+    stream->playback_requested = false;
+    stream->error = "";
+}
+
+const char *stream_state_name(stream_state_t state)
+{
+    switch (state) {
+    case STREAM_IDLE: return "idle";
+    case STREAM_BUFFERING: return "buffering";
+    case STREAM_ARMED: return "armed";
+    case STREAM_PLAYING: return "playing";
+    case STREAM_DONE: return "done";
+    case STREAM_FAILED: return "failed";
+    case STREAM_PAUSED: return "paused";
+    }
+    return "invalid";
+}

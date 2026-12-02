@@ -1,0 +1,230 @@
+#include "ble_audio.h"
+
+#include <assert.h>
+#include <string.h>
+#include "audio_stream.h"
+#include "device_identity.h"
+#include "esp_log.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+static const char *TAG = "ble_audio";
+static uint8_t address_type;
+static uint8_t last_result;
+static struct ble_npl_callout link_timer;
+static uint16_t link_handle;
+static unsigned link_step;
+
+#define AUDIO_UUID(id) BLE_UUID128_INIT(0x12, 0xed, 0x2b, 0x61, 0x7b, 0x8a, \
+    0x46, 0xae, 0x33, 0x4b, 0x40, 0x0c, id, 0x00, 0xb9, 0x83)
+static const ble_uuid128_t service_uuid = AUDIO_UUID(1);
+static const ble_uuid128_t control_uuid = AUDIO_UUID(2);
+static const ble_uuid128_t data_uuid = AUDIO_UUID(3);
+static const ble_uuid128_t status_uuid = AUDIO_UUID(4);
+
+static uint32_t read32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+           (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void write32(uint8_t *p, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i) p[i] = value >> (i * 8);
+}
+
+static int access_status(uint16_t connection, uint16_t handle,
+                         struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)handle;
+    (void)arg;
+    const stream_core_t s = audio_stream_status();
+    const uint16_t mtu = ble_att_mtu(connection);
+    uint8_t value[40] = {5, s.state, s.usb_active, last_result};
+    write32(value + 4, s.session);
+    write32(value + 8, s.total);
+    write32(value + 12, s.received);
+    write32(value + 16, s.played);
+    write32(value + 20, s.buffered);
+    write32(value + 24, s.capacity);
+    write32(value + 28, (uint32_t)s.prefill_bytes);
+    write32(value + 32, s.underruns);
+    value[36] = mtu;
+    value[37] = mtu >> 8;
+    value[38] = s.state == STREAM_BUFFERING && s.underruns ? 1 :
+        s.state == STREAM_FAILED && strcmp(s.error, "BLE packet rejected") == 0 ? 2 : 0;
+    value[39] = link_step >= 3;
+    return os_mbuf_append(ctxt->om, value, sizeof(value)) == 0 ?
+           0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
+static int access_write(uint16_t connection, uint16_t handle,
+                        struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    uint8_t value[512];
+    uint16_t size;
+    if (ble_hs_mbuf_to_flat(ctxt->om, value, sizeof(value), &size) != 0) {
+        if (arg == &data_uuid) audio_stream_fail("BLE packet rejected");
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    stream_result_t result = STREAM_INVALID;
+    if (arg == &data_uuid) {
+        if (size > 8) result = audio_stream_append(read32(value), read32(value + 4),
+                                                   value + 8, size - 8);
+    } else if (size == 5) {
+        const uint32_t number = read32(value + 1);
+        switch (value[0]) {
+        case 1: result = audio_stream_begin(number); break;
+        case 2: result = audio_stream_arm(number); break;
+        case 3: result = audio_stream_stop(number); break;
+        case 4: result = audio_stream_pause(number); break;
+        case 5: result = audio_stream_resume(number); break;
+        case 6: result = audio_stream_set_prefill_seconds(number); break;
+        default: break;
+        }
+    }
+    last_result = result;
+    if (arg == &data_uuid && result != STREAM_OK) audio_stream_fail("BLE packet rejected");
+    return result == STREAM_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
+}
+
+static const struct ble_gatt_svc_def services[] = {{
+    .type = BLE_GATT_SVC_TYPE_PRIMARY,
+    .uuid = &service_uuid.u,
+    .characteristics = (struct ble_gatt_chr_def[]) {{
+        .uuid = &control_uuid.u, .access_cb = access_write,
+        .flags = BLE_GATT_CHR_F_WRITE,
+    }, {
+        .uuid = &data_uuid.u, .access_cb = access_write,
+        .arg = (void *)&data_uuid, .flags = BLE_GATT_CHR_F_WRITE_NO_RSP,
+    }, {
+        .uuid = &status_uuid.u, .access_cb = access_status,
+        .flags = BLE_GATT_CHR_F_READ,
+    }, {0}},
+}, {0}};
+
+static void advertise(void);
+
+static void configure_link(struct ble_npl_event *event)
+{
+    (void)event;
+    switch (link_step++) {
+    case 0:
+        ESP_LOGI(TAG, "request data length: %d", ble_gap_set_data_len(link_handle, 251, 2120));
+        break;
+    case 1:
+        ESP_LOGI(TAG, "request 2M PHY: %d", ble_gap_set_prefered_le_phy(link_handle,
+            BLE_HCI_LE_PHY_2M_PREF_MASK, BLE_HCI_LE_PHY_2M_PREF_MASK, 0));
+        break;
+    case 2: {
+        const struct ble_gap_upd_params params = {
+            .itvl_min = 12, .itvl_max = 12, .latency = 0,
+            .supervision_timeout = 400,
+        };
+        ESP_LOGI(TAG, "request interval: %d", ble_gap_update_params(link_handle, &params));
+        break;
+    }
+    default: return;
+    }
+    if (link_step < 3) ble_npl_callout_reset(&link_timer, ble_npl_time_ms_to_ticks32(3000));
+}
+
+static int gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status != 0) {
+            advertise();
+            break;
+        }
+        ESP_LOGI(TAG, "connected handle=%u", event->connect.conn_handle);
+        link_handle = event->connect.conn_handle;
+        link_step = 0;
+        ble_npl_callout_reset(&link_timer, ble_npl_time_ms_to_ticks32(3000));
+        break;
+    case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGI(TAG, "disconnected reason=%d", event->disconnect.reason);
+        ble_npl_callout_stop(&link_timer);
+        advertise();
+        break;
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "MTU=%u", event->mtu.value);
+        break;
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
+            ESP_LOGI(TAG, "interval=%u x 1.25 ms", desc.conn_itvl);
+        }
+        break;
+    }
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+        ESP_LOGI(TAG, "PHY tx=%u rx=%u status=%u", event->phy_updated.tx_phy,
+                 event->phy_updated.rx_phy, event->phy_updated.status);
+        break;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        advertise();
+        break;
+    default: break;
+    }
+    return 0;
+}
+
+static void advertise(void)
+{
+    struct ble_hs_adv_fields fields = {
+        .flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP,
+        .uuids128 = (ble_uuid128_t *)&service_uuid,
+        .num_uuids128 = 1, .uuids128_is_complete = 1,
+    };
+    int rc = ble_gap_adv_set_fields(&fields);
+    assert(rc == 0);
+    const char *name = ble_svc_gap_device_name();
+    fields = (struct ble_hs_adv_fields) {
+        .name = (uint8_t *)name, .name_len = strlen(name), .name_is_complete = 1,
+    };
+    rc = ble_gap_adv_rsp_set_fields(&fields);
+    assert(rc == 0);
+    const struct ble_gap_adv_params params = {
+        .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
+    };
+    rc = ble_gap_adv_start(address_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
+    assert(rc == 0);
+}
+
+static void on_sync(void)
+{
+    const int rc = ble_hs_id_infer_auto(0, &address_type);
+    assert(rc == 0);
+    advertise();
+}
+
+static void host_task(void *arg)
+{
+    (void)arg;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+esp_err_t ble_audio_init(void)
+{
+    ESP_ERROR_CHECK(nimble_port_init());
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    int rc = ble_gatts_count_cfg(services);
+    assert(rc == 0);
+    rc = ble_gatts_add_svcs(services);
+    assert(rc == 0);
+    rc = ble_svc_gap_device_name_set(device_identity()->bluetooth_name);
+    assert(rc == 0);
+    ble_hs_cfg.sync_cb = on_sync;
+    ble_npl_callout_init(&link_timer, nimble_port_get_dflt_eventq(), configure_link, NULL);
+    nimble_port_freertos_init(host_task);
+    return ESP_OK;
+}

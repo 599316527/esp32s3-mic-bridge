@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+docker run --rm --mount "type=bind,src=$project_dir,dst=/project" -w /project \
+    espressif/idf:v5.5.1 sh -c \
+    'cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Imain main/stream_core.c tests/stream_core_test.c -o /tmp/stream-core-test && /tmp/stream-core-test'
+docker run --rm --mount "type=bind,src=$project_dir/web,dst=/web" -w /web \
+    -u "$(id -u):$(id -g)" -e BUN_INSTALL_CACHE_DIR=/tmp/bun \
+    oven/bun:1.3.5 sh -c 'bun install --frozen-lockfile && bun test'

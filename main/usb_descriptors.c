@@ -1,0 +1,113 @@
+#include <string.h>
+
+#include "device_identity.h"
+#include "stream_core.h"
+#include "tusb.h"
+
+static const tusb_desc_device_t device = {
+    .bLength = sizeof(tusb_desc_device_t),
+    .bDescriptorType = TUSB_DESC_DEVICE,
+    .bcdUSB = 0x0200,
+    .bDeviceClass = TUSB_CLASS_MISC,
+    .bDeviceSubClass = MISC_SUBCLASS_COMMON,
+    .bDeviceProtocol = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0 = 64,
+    .idVendor = 0x303a,
+    .idProduct = 0x4001,
+    .bcdDevice = 0x0101,
+    .iManufacturer = 1,
+    .iProduct = 2,
+    .iSerialNumber = 3,
+    .bNumConfigurations = 1,
+};
+
+static const uint8_t configuration[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 2, 0, TUD_CONFIG_DESC_LEN + MIC_DESCRIPTOR_BYTES, 0, 250),
+    TUD_AUDIO_DESC_IAD(0, 2, 0),
+    TUD_AUDIO_DESC_STD_AC(0, 0, 0),
+    TUD_AUDIO_DESC_CS_AC(0x0200, AUDIO_FUNC_MICROPHONE,
+        TUD_AUDIO_DESC_CLK_SRC_LEN + TUD_AUDIO_DESC_INPUT_TERM_LEN +
+        TUD_AUDIO_DESC_OUTPUT_TERM_LEN, 0),
+    TUD_AUDIO_DESC_CLK_SRC(4, AUDIO_CLOCK_SOURCE_ATT_INT_FIX_CLK |
+        AUDIO_CLOCK_SOURCE_ATT_CLK_SYC_SOF,
+        (AUDIO_CTRL_R << AUDIO_CLOCK_SOURCE_CTRL_CLK_FRQ_POS) |
+        (AUDIO_CTRL_R << AUDIO_CLOCK_SOURCE_CTRL_CLK_VAL_POS), 1, 0),
+    TUD_AUDIO_DESC_INPUT_TERM(1, AUDIO_TERM_TYPE_IN_GENERIC_MIC, 0, 4, 1,
+        AUDIO_CHANNEL_CONFIG_NON_PREDEFINED, 0, 0, 0),
+    TUD_AUDIO_DESC_OUTPUT_TERM(3, AUDIO_TERM_TYPE_USB_STREAMING, 0, 1, 4, 0, 0),
+    TUD_AUDIO_DESC_STD_AS_INT(1, 0, 0, 0),
+    TUD_AUDIO_DESC_STD_AS_INT(1, 1, 1, 0),
+    TUD_AUDIO_DESC_CS_AS_INT(3, 0, AUDIO_FORMAT_TYPE_I, AUDIO_DATA_FORMAT_TYPE_I_PCM,
+        1, AUDIO_CHANNEL_CONFIG_NON_PREDEFINED, 0),
+    TUD_AUDIO_DESC_TYPE_I_FORMAT(2, 16),
+    TUD_AUDIO_DESC_STD_AS_ISO_EP(0x81, TUSB_XFER_ISOCHRONOUS |
+        TUSB_ISO_EP_ATT_SYNCHRONOUS | TUSB_ISO_EP_ATT_DATA, AUDIO_PACKET_BYTES, 1),
+    TUD_AUDIO_DESC_CS_AS_ISO_EP(AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK,
+        0, AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0),
+};
+
+_Static_assert(sizeof(configuration) == TUD_CONFIG_DESC_LEN + MIC_DESCRIPTOR_BYTES,
+               "USB configuration length mismatch");
+
+const uint8_t *tud_descriptor_device_cb(void)
+{
+    return (const uint8_t *)&device;
+}
+
+const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
+{
+    (void)index;
+    return configuration;
+}
+
+const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
+{
+    (void)langid;
+    static uint16_t descriptor[40];
+    if (index == 0) {
+        descriptor[0] = (TUSB_DESC_STRING << 8) | 4;
+        descriptor[1] = 0x0409;
+        return descriptor;
+    }
+    const device_identity_t *identity = device_identity();
+    const char *strings[] = {"", "MicBridge", identity->microphone_name, identity->serial};
+    if (index >= sizeof(strings) / sizeof(strings[0])) {
+        return NULL;
+    }
+    const size_t length = strlen(strings[index]);
+    for (size_t i = 0; i < length; ++i) {
+        descriptor[i + 1] = (uint8_t)strings[index][i];
+    }
+    descriptor[0] = (TUSB_DESC_STRING << 8) | (2 * length + 2);
+    return descriptor;
+}
+
+bool tud_audio_get_req_entity_cb(uint8_t rhport, const tusb_control_request_t *request)
+{
+    if (TU_U16_HIGH(request->wIndex) != 4 || TU_U16_LOW(request->wIndex) != 0 ||
+        TU_U16_LOW(request->wValue) != 0) {
+        return false;
+    }
+    const uint8_t control = TU_U16_HIGH(request->wValue);
+    if (control == AUDIO_CS_CTRL_SAM_FREQ) {
+        if (request->bRequest == AUDIO_CS_REQ_CUR) {
+            const uint32_t rate = AUDIO_SAMPLE_RATE;
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, request,
+                                                               (void *)&rate, sizeof(rate));
+        }
+        if (request->bRequest == AUDIO_CS_REQ_RANGE) {
+            const audio_control_range_4_n_t(1) range = {
+                .wNumSubRanges = 1,
+                .subrange = {{.bMin = AUDIO_SAMPLE_RATE, .bMax = AUDIO_SAMPLE_RATE, .bRes = 0}},
+            };
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, request,
+                                                               (void *)&range, sizeof(range));
+        }
+    }
+    if (control == AUDIO_CS_CTRL_CLK_VALID && request->bRequest == AUDIO_CS_REQ_CUR) {
+        const uint8_t valid = 1;
+        return tud_audio_buffer_and_schedule_control_xfer(rhport, request,
+                                                           (void *)&valid, sizeof(valid));
+    }
+    return false;
+}

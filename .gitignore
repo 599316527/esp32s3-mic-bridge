@@ -1,0 +1,8 @@
+/build/
+/.venv/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/web/node_modules/
+/web/dist/
+/requirement.md
