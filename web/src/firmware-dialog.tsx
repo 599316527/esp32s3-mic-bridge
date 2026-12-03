@@ -1,0 +1,91 @@
+import { IconDeviceUsb } from "@tabler/icons-react";
+import { Dialog } from "radix-ui";
+import { useRef, useState } from "react";
+import { Button } from "./components/ui/button";
+import type { FlashProgress } from "./firmware";
+import { messages } from "./i18n";
+
+type FlashState = { readonly phase: "idle" | "selecting" | "preparing" | "success" }
+  | FlashProgress | { readonly phase: "error"; readonly message: string };
+
+export function FirmwareButton({ disabled }: { readonly disabled: boolean }) {
+  const [state, setState] = useState<FlashState>({ phase: "idle" });
+  const [open, setOpen] = useState(false);
+  const pending = useRef(false);
+  const serial = window.isSecureContext ? navigator.serial : undefined;
+  const busy = state.phase !== "idle" && state.phase !== "success" && state.phase !== "error";
+
+  async function start(): Promise<void> {
+    if (!serial || pending.current) return;
+    pending.current = true;
+    setState({ phase: "selecting" });
+    let port: SerialPort | undefined;
+    const preventClose = (event: BeforeUnloadEvent) => event.preventDefault();
+    try {
+      port = await serial.requestPort();
+      window.addEventListener("beforeunload", preventClose);
+      setState({ phase: "preparing" });
+      const moduleUrl = new URL("./firmware.js", import.meta.url);
+      const { flashFirmware }: typeof import("./firmware") = await import(moduleUrl.href);
+      await flashFirmware(port, setState);
+      setState({ phase: "success" });
+    } catch (error) {
+      if (!port && error instanceof DOMException && error.name === "NotFoundError") {
+        setState({ phase: "idle" });
+      } else {
+        const detail = error instanceof Error ? error.message : String(error);
+        setState({ phase: "error", message: detail });
+      }
+    } finally {
+      window.removeEventListener("beforeunload", preventClose);
+      pending.current = false;
+    }
+  }
+
+  return (
+    <Dialog.Root open={open} onOpenChange={next => {
+      if (pending.current) return;
+      if (next) setState({ phase: "idle" });
+      setOpen(next);
+    }}>
+      <Dialog.Trigger asChild>
+        <Button type="button" variant="ghost" size="lg" className="min-h-11" disabled={disabled}>
+          <IconDeviceUsb aria-hidden="true" />{messages.flash.title}
+        </Button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
+        <Dialog.Content
+          className="fixed top-1/2 left-1/2 z-50 w-[calc(100%-2*var(--gutter))] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border bg-popover p-6 text-popover-foreground"
+          onEscapeKeyDown={event => { if (pending.current) event.preventDefault(); }}
+          onInteractOutside={event => { if (pending.current) event.preventDefault(); }}
+        >
+          <Dialog.Title className="text-xl font-semibold">{messages.flash.title}</Dialog.Title>
+          <Dialog.Description className="mt-2 text-sm text-muted-foreground">
+            {messages.flash.board} {serial ? messages.flash.cable : messages.flash.browser}
+          </Dialog.Description>
+          {state.phase === "error" ? (
+            <p className="mt-4 text-sm break-words text-destructive" role="alert">{messages.flash.failed} {state.message}</p>
+          ) : (
+            <p className="mt-4 text-sm" role="status">
+              {messages.flash.status[state.phase]}{state.phase === "writing" && ` ${state.percent}%`}
+            </p>
+          )}
+          {state.phase === "writing" && (
+            <progress className="mt-2 h-2 w-full accent-primary" value={state.percent} max={100} aria-label={messages.flash.progress} />
+          )}
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Dialog.Close asChild>
+              <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>{messages.flash.close}</Button>
+            </Dialog.Close>
+            {serial && state.phase !== "success" && (
+              <Button type="button" className="min-h-11" disabled={busy} onClick={() => void start()}>
+                {state.phase === "error" ? messages.flash.retry : messages.flash.choose}
+              </Button>
+            )}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

@@ -3,16 +3,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && bun build src/app.tsx --target=browser --minify --outfile=dist/app.js && tailwindcss -i style.css -o dist/style.css --minify && cp -R index.html logo.svg illustrations dist/",
+    "build": "tsc --noEmit && bun build src/app.tsx src/firmware.ts --target=browser --minify --outdir=dist && tailwindcss -i style.css -o dist/style.css --minify && cp -R index.html logo.svg illustrations dist/",
     "test": "bun test"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
+    "@noble/hashes": "2.4.0",
     "@tabler/icons-react": "^3.55.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "esptool-js": "0.7.1",
     "radix-ui": "^1.8.1",
     "react": "19",
     "react-dom": "19",
@@ -24,6 +26,8 @@
     "@types/bun": "1.3.5",
     "@types/react": "19",
     "@types/react-dom": "19",
+    "@types/w3c-web-serial": "1.0.9",
+    "@types/w3c-web-usb": "1.0.14",
     "@types/web-bluetooth": "0.0.22",
     "tailwindcss": "^4.3.5",
     "typescript": "5.8.3"
