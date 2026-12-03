@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { connect, readAudio } from "./api";
+import { connect, ProtocolError, readAudio } from "./api";
 import { prepare } from "./upload";
 
 test("a USB preload delivers the complete PCM, including a short final payload, and can reconnect", async () => {
@@ -9,6 +9,7 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
   let total = 0;
   let claimed = false;
   let switched = false;
+  let reportedVersion: string | undefined = "0.1.10";
   const link = {
     vendorId: 0x303a, productId: 0x4001, serialNumber: "DEADBEEF1234", deviceVersionSubminor: 5,
     configuration: { interfaces: [
@@ -16,11 +17,16 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
       { interfaceNumber: 2, alternate: { interfaceClass: 255, interfaceSubclass: 66, interfaceProtocol: 1,
         endpoints: [{ direction: "out", type: "bulk", endpointNumber: 2 }] } },
     ] },
-    open: async () => { claimed = false; },
-    close: async () => { claimed = false; },
+    opened: false,
+    async open() { this.opened = true; claimed = false; },
+    async close() { this.opened = false; claimed = false; },
     claimInterface: async (number: number) => { claimed = number === 2; },
     controlTransferIn: async (request: USBControlTransferParameters) => {
-      if (!claimed || request.index !== 2 || request.request !== 0x40) return { status: "stall" };
+      if (!claimed || request.index !== 2) return { status: "stall" };
+      if (request.request === 0x44 && reportedVersion) {
+        return { status: "ok", data: new DataView(new TextEncoder().encode(reportedVersion).buffer) };
+      }
+      if (request.request !== 0x40) return { status: "stall" };
       const data = new DataView(new ArrayBuffer(40));
       data.setUint8(0, 6);
       data.setUint8(1, total ? 1 : 0);
@@ -54,7 +60,7 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
     ...link, deviceVersionSubminor: 4,
     controlTransferIn: async (request: USBControlTransferParameters) => {
       const result = await link.controlTransferIn(request);
-      result.data?.setUint16(36, 16000, true);
+      if (request.request === 0x40) result.data?.setUint16(36, 16000, true);
       return result;
     },
     controlTransferOut: async (request: USBControlTransferParameters) => {
@@ -76,13 +82,18 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
   const unplug = () => usb.dispatchEvent(Object.assign(new Event("disconnect"), { device: link }));
   try {
     let disconnected = false;
-    const connected = await connect("usb", () => { disconnected = true; });
+    await expect(connect("usb", () => {}, "1.0.0")).rejects.toThrow(ProtocolError);
+    expect(switched).toBe(false);
+    expect(original.opened).toBe(false);
+    const connected = await connect("usb", () => { disconnected = true; }, "0.2.0");
     expect(connected.sampleRate).toBe(48000);
+    expect(connected.firmwareVersion).toBe("0.1.10");
     await prepare(samples.buffer, 3, new AbortController().signal, () => {});
     expect(received).toEqual(samples);
     unplug();
     expect(disconnected).toBe(true);
-    await connect("usb", () => {});
+    reportedVersion = undefined;
+    expect((await connect("usb", () => {}, "0.2.0")).firmwareVersion).toBeUndefined();
     expect((await readAudio()).received).toBe(samples.byteLength);
   } finally {
     unplug();

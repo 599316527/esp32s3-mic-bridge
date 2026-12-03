@@ -12,6 +12,8 @@ Layout: the connection screen keeps the Bluetooth and USB tabs in one stable row
 selected illustration -> tab-strip (https://github.com/changeroa/StyleGallery/blob/main/patterns/in-line-grouping/tab-strip.md); scroll owner: .connect-screen; anti-patterns: keep each mode's illustration beside its own action, without nested scrolling.
 The firmware button stays centered in the page footer. The firmware dialog stacks the USB
 instruction, status or progress, and actions within the existing page gutters.
+The footer and firmware dialog show the bundled version. The banner shows the
+device version beside its connection status, with an upgrade icon when needed.
 
 ## Tokens
 
@@ -36,9 +38,10 @@ current stage, write progress, result, and a recovery action when needed.
 ## Components and behavior
 
 The header and browser tab share a rounded triangular logo with a waveform cutout.
-The connection screen gives a short product introduction, starts on Bluetooth
-and uses two tabs to select Bluetooth or USB. Each tab shows the audio route and
-its own connect action. Successful connection opens the playlist. The playlist stays open if
+The connection screen gives a short product introduction with an info dialog
+that explains acoustic loss, starts on Bluetooth and uses two tabs to select
+Bluetooth or USB. Each tab shows the audio route and its own connect action.
+Successful connection opens the playlist. The playlist stays open if
 the device disconnects. Reconnect from the device button in the banner.
 The connection and empty playlist screens each place a transparent spot
 illustration above their primary action.
@@ -54,6 +57,9 @@ during preload and playback. Stop retains the playlist.
 | USB tab selected | USB audio route and connect action | Connect to MicBridge | None |
 | Connecting | Selected tab's action indicates progress | Wait or cancel in the browser chooser | Open the selected device and read status |
 | Connection failed | Error below the selected tab | Retry or choose another tab | No background reconnect |
+| Bundle version loading or unavailable | Firmware version pending or unavailable | Reload if unavailable | Read bundled version metadata |
+| Older or unversioned compatible firmware | Device version or unknown, with upgrade icon | Keep using the device or use the flasher on the connection screen | Read firmware revision during connection |
+| Firmware major mismatch | Incompatibility message with both versions | Use matching firmware and web app | Close the device connection before sending audio |
 | Playlist empty | Centered add button | Add files | Local file selection |
 | Preloading | Current waveform and disabled play control | Stop or wait | Audio writes and acknowledged offsets |
 | Ready | Selected duration loaded, or the whole shorter clip | Play or reorder | Local control |

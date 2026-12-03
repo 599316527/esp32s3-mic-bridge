@@ -2,9 +2,11 @@ import { md5 } from "@noble/hashes/legacy.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { ESPRESSIF_VID, ESPLoader, Transport, USB_JTAG_SERIAL_PID } from "esptool-js";
 import { z } from "zod";
+import { firmwareVersionSchema } from "./firmware-version";
 import { messages } from "./i18n";
 
 const firmwareSchema = z.object({
+  version: firmwareVersionSchema,
   chip: z.literal("esp32s3"),
   flash_size: z.literal("16MB"),
   flash_mode: z.literal("dio"),
@@ -27,7 +29,7 @@ export type FlashProgress =
   | { readonly phase: "connecting" | "verifying" }
   | { readonly phase: "writing"; readonly percent: number };
 
-export async function flashFirmware(port: SerialPort, update: (state: FlashProgress) => void): Promise<void> {
+export async function flashFirmware(port: SerialPort, expectedVersion: string, update: (state: FlashProgress) => void): Promise<void> {
   const signal = AbortSignal.timeout(60000);
   let manifest: unknown;
   try {
@@ -41,6 +43,7 @@ export async function flashFirmware(port: SerialPort, update: (state: FlashProgr
   const parsed = firmwareSchema.safeParse(manifest);
   if (!parsed.success) throw new FirmwareError(messages.flash.invalid);
   const firmware = parsed.data;
+  if (firmware.version !== expectedVersion) throw new FirmwareError(messages.flash.versionChanged);
   const fileArray = firmware.parts.map(({ address, data }) => ({
     address,
     data: Uint8Array.from(atob(data), byte => byte.charCodeAt(0)),

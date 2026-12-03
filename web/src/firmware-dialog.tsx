@@ -8,15 +8,20 @@ import { messages } from "./i18n";
 type FlashState = { readonly phase: "idle" | "selecting" | "preparing" | "success" }
   | FlashProgress | { readonly phase: "error"; readonly message: string };
 
-export function FirmwareButton({ disabled }: { readonly disabled: boolean }) {
+export function FirmwareButton({ disabled, version }: {
+  readonly disabled: boolean;
+  readonly version: string | null | undefined;
+}) {
   const [state, setState] = useState<FlashState>({ phase: "idle" });
   const [open, setOpen] = useState(false);
   const pending = useRef(false);
   const serial = window.isSecureContext ? navigator.serial : undefined;
   const busy = state.phase !== "idle" && state.phase !== "success" && state.phase !== "error";
+  const versionLabel = version ? messages.flash.version(version) :
+    version === null ? messages.flash.versionUnavailable : messages.flash.versionLoading;
 
   async function start(): Promise<void> {
-    if (!serial || pending.current) return;
+    if (!serial || !version || pending.current) return;
     pending.current = true;
     setState({ phase: "selecting" });
     let port: SerialPort | undefined;
@@ -27,7 +32,7 @@ export function FirmwareButton({ disabled }: { readonly disabled: boolean }) {
       setState({ phase: "preparing" });
       const moduleUrl = new URL("./firmware.js", import.meta.url);
       const { flashFirmware }: typeof import("./firmware") = await import(moduleUrl.href);
-      await flashFirmware(port, setState);
+      await flashFirmware(port, version, setState);
       setState({ phase: "success" });
     } catch (error) {
       if (!port && error instanceof DOMException && error.name === "NotFoundError") {
@@ -49,10 +54,11 @@ export function FirmwareButton({ disabled }: { readonly disabled: boolean }) {
       setOpen(next);
     }}>
       <Dialog.Trigger asChild>
-        <Button type="button" variant="ghost" size="lg" className="min-h-11" disabled={disabled}>
+        <Button type="button" variant="ghost" size="lg" className="min-h-11" disabled={disabled} aria-describedby="bundled-firmware-version">
           <IconDeviceUsb aria-hidden="true" />{messages.flash.title}
         </Button>
       </Dialog.Trigger>
+      <span id="bundled-firmware-version" className="text-sm text-muted-foreground" role="status">{versionLabel}</span>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
         <Dialog.Content
@@ -61,6 +67,7 @@ export function FirmwareButton({ disabled }: { readonly disabled: boolean }) {
           onInteractOutside={event => { if (pending.current) event.preventDefault(); }}
         >
           <Dialog.Title className="text-xl font-semibold">{messages.flash.title}</Dialog.Title>
+          <p className="mt-2 text-sm font-medium" role="status">{versionLabel}</p>
           <Dialog.Description className="mt-2 text-sm text-muted-foreground">
             {messages.flash.board} {serial ? messages.flash.cable : messages.flash.browser}
           </Dialog.Description>
@@ -79,7 +86,7 @@ export function FirmwareButton({ disabled }: { readonly disabled: boolean }) {
               <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>{messages.flash.close}</Button>
             </Dialog.Close>
             {serial && state.phase !== "success" && (
-              <Button type="button" className="min-h-11" disabled={busy} onClick={() => void start()}>
+              <Button type="button" className="min-h-11" disabled={busy || !version} onClick={() => void start()}>
                 {state.phase === "error" ? messages.flash.retry : messages.flash.choose}
               </Button>
             )}

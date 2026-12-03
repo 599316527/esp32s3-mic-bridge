@@ -12,6 +12,7 @@ type PlayerState = {
   connection: "offline" | "connecting" | "online";
   connectionKind: ConnectionKind | undefined;
   deviceName: string;
+  firmwareVersion: string | undefined;
   sampleRate: number;
   tracks: Track[];
   currentId: number | undefined;
@@ -26,6 +27,7 @@ type PlayerState = {
 
 let state: PlayerState = {
   entered: false, connection: "offline", connectionKind: undefined, deviceName: "", sampleRate: SAMPLE_RATE,
+  firmwareVersion: undefined,
   tracks: [], currentId: undefined, peaks: undefined, status: undefined,
   phase: "idle", controlling: false, preload: 3, loop: false, error: "",
 };
@@ -49,7 +51,7 @@ function disconnect(): void {
   connectionEpoch++;
   job?.abort();
   job = undefined;
-  publish({ connection: "offline", controlling: false });
+  publish({ connection: "offline", firmwareVersion: undefined, controlling: false });
   resetPlayback();
 }
 
@@ -62,14 +64,17 @@ async function resetDevice(signal?: AbortSignal): Promise<void> {
   }
 }
 
-async function openConnection(kind = state.connectionKind): Promise<void> {
+async function openConnection(bundledVersion: string, kind = state.connectionKind): Promise<void> {
   if (!kind || state.connection !== "offline") return;
   const epoch = ++connectionEpoch;
   publish({ connection: "connecting", connectionKind: kind, error: "" });
   try {
-    const connected = await connect(kind, disconnect);
+    const connected = await connect(kind, disconnect, bundledVersion);
     if (epoch !== connectionEpoch) return;
-    publish({ entered: true, connection: "online", deviceName: connected.name || "MicBridge", sampleRate: connected.sampleRate });
+    publish({
+      entered: true, connection: "online", deviceName: connected.name || "MicBridge",
+      firmwareVersion: connected.firmwareVersion, sampleRate: connected.sampleRate,
+    });
     void preloadFirst();
   } catch (error) {
     if (epoch === connectionEpoch) {

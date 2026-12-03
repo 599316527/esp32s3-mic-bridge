@@ -1,3 +1,4 @@
+import { decodeFirmwareVersion } from "./firmware-version";
 import { messages } from "./i18n";
 
 const filter = { vendorId: 0x303a, productId: 0x4001, classCode: 0xff, subclassCode: 0x42, protocolCode: 1 };
@@ -37,6 +38,12 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
     return {
       name: serial ? `MicBridge-${serial.slice(-4).toUpperCase()}` : device.productName ?? undefined,
       close,
+      async readFirmwareVersion(): Promise<string | undefined> {
+        const result = await device.controlTransferIn(request(0x44), 32);
+        if (result.status === "stall") return undefined;
+        if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        return decodeFirmwareVersion(result.data);
+      },
       async readStatus(): Promise<DataView> {
         const result = await device.controlTransferIn(request(0x40), 40);
         if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
@@ -69,7 +76,7 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
   }
 }
 
-export async function connectUsb(onDisconnect: () => void) {
+export async function connectUsb(onDisconnect: () => void, verifyFirmware: (version: string | undefined) => void) {
   const usb = navigator.usb;
   if (!usb) throw new UsbConnectionError(messages.errors.usbUnavailable);
   const remembered = serial === null ? undefined :
@@ -86,9 +93,14 @@ export async function connectUsb(onDisconnect: () => void) {
     throw error;
   }
   const link = await openUsbDevice(usb, device, onDisconnect);
+  let firmwareVersion: string | undefined;
   try {
+    firmwareVersion = await link.readFirmwareVersion();
+    verifyFirmware(firmwareVersion);
     const status = await link.readStatus();
-    if (status.byteLength !== 40 || status.getUint8(0) !== 6 || status.getUint16(36, true) === 48000) return link;
+    if (status.byteLength !== 40 || status.getUint8(0) !== 6 || status.getUint16(36, true) === 48000) {
+      return { ...link, firmwareVersion };
+    }
     await link.selectUsbMode();
   } catch (error) {
     await link.close();
@@ -100,7 +112,7 @@ export async function connectUsb(onDisconnect: () => void) {
     const updated = (await usb.getDevices()).find(candidate =>
       candidate.serialNumber === device.serialNumber && candidate.vendorId === device.vendorId &&
       candidate.productId === device.productId && candidate.deviceVersionSubminor !== device.deviceVersionSubminor);
-    if (updated) return openUsbDevice(usb, updated, onDisconnect);
+    if (updated) return { ...await openUsbDevice(usb, updated, onDisconnect), firmwareVersion };
     await new Promise<void>(resolve => setTimeout(resolve, 100));
   }
   throw new UsbConnectionError(messages.errors.usbTimeout);

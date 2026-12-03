@@ -5,4 +5,5 @@
 /sdkconfig.old
 /web/node_modules/
 /web/dist/
+/.wrangler/
 /requirement.md

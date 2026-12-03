@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import {
   closestCenter, DndContext, KeyboardSensor, pointerWithin, PointerSensor, useSensor, useSensors,
@@ -9,9 +9,10 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  IconBluetooth, IconBluetoothOff, IconBroadcast, IconChevronDown, IconGripVertical, IconLoader2, IconPlayerPauseFilled,
+  IconBluetooth, IconBluetoothOff, IconBroadcast, IconChevronDown, IconCircleArrowUp, IconGripVertical, IconInfoCircle, IconLoader2, IconPlayerPauseFilled,
   IconPlayerStopFilled, IconPlugOff, IconPlus, IconSettings, IconTrash, IconUsb,
 } from "@tabler/icons-react";
+import { Dialog } from "radix-ui";
 import { Button } from "./components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Input } from "./components/ui/input";
@@ -19,6 +20,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover
 import { Switch } from "./components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { FirmwareButton } from "./firmware-dialog";
+import { readBundledFirmwareVersion } from "./firmware-version";
 import { language, messages } from "./i18n";
 import { player } from "./player";
 import type { Track } from "./player";
@@ -130,13 +132,30 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
 function App() {
   const state = useSyncExternalStore(player.subscribe, player.snapshot);
   const [connectionTab, setConnectionTab] = useState<NonNullable<PlayerState["connectionKind"]>>("bluetooth");
+  const [bundledVersion, setBundledVersion] = useState<string | null>();
   const filePicker = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
+    void readBundledFirmwareVersion(signal).then(version => {
+      if (!request.signal.aborted) setBundledVersion(version);
+    }, () => {
+      if (!request.signal.aborted) setBundledVersion(null);
+    });
+    return () => request.abort();
+  }, []);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
   const online = state.connection === "online";
   const connecting = state.connection === "connecting";
+  const connectDevice = (kind?: PlayerState["connectionKind"]): void => {
+    if (bundledVersion) void player.connect(bundledVersion, kind);
+  };
+  const upgradeLabel = bundledVersion && (!state.firmwareVersion ||
+    state.firmwareVersion.localeCompare(bundledVersion, "en", { numeric: true }) < 0)
+    ? messages.firmwareUpgrade(bundledVersion) : undefined;
   const wired = state.connectionKind === "usb" || (online && state.sampleRate === 48000);
   const playing = state.phase === "playing";
   const loading = state.phase === "preloading";
@@ -150,7 +169,44 @@ function App() {
       <main className="connect-screen">
         <div className="connect-content">
           <Brand />
-          <p className="connection-intro">{messages.connectionIntro}</p>
+          <p className="connection-intro">
+            {messages.connectionIntro}{" "}
+            <Dialog.Root>
+              <Dialog.Trigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="connection-info-trigger"
+                  aria-label={messages.whyMicBridge}
+                  title={messages.whyMicBridge}
+                >
+                  <IconInfoCircle aria-hidden="true" />
+                </Button>
+              </Dialog.Trigger>
+              <Dialog.Portal>
+                <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
+                <Dialog.Content className="connection-info-dialog fixed top-1/2 left-1/2 z-50 w-[calc(100%-2*var(--gutter))] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border bg-popover p-6 text-popover-foreground">
+                  <Dialog.Title className="text-xl font-semibold">{messages.whyMicBridge}</Dialog.Title>
+                  <Dialog.Description className="mt-2 text-sm text-muted-foreground">
+                    {messages.speakerRecordingExplanation}
+                  </Dialog.Description>
+                  <img
+                    className="connection-illustration mt-4"
+                    src="/illustrations/speaker-phone-loss.webp"
+                    width="2172"
+                    height="724"
+                    alt={messages.speakerRecordingAlt}
+                  />
+                  <div className="mt-4 flex justify-end">
+                    <Dialog.Close asChild>
+                      <Button type="button" variant="ghost" className="min-h-11">{messages.close}</Button>
+                    </Dialog.Close>
+                  </div>
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+          </p>
           <Tabs
             className="connection-tabs"
             value={connectionTab}
@@ -177,8 +233,8 @@ function App() {
                 type="button"
                 size="lg"
                 className="connection-bluetooth-button"
-                disabled={connecting}
-                onClick={() => void player.connect("bluetooth")}
+                disabled={connecting || !bundledVersion}
+                onClick={() => connectDevice("bluetooth")}
               >
                 <IconBluetooth aria-hidden="true" />
                 {connecting && state.connectionKind === "bluetooth" ? messages.connecting : messages.connectBluetooth}
@@ -196,8 +252,8 @@ function App() {
               <Button
                 type="button"
                 size="lg"
-                disabled={connecting}
-                onClick={() => void player.connect("usb")}
+                disabled={connecting || !bundledVersion}
+                onClick={() => connectDevice("usb")}
               >
                 <IconUsb aria-hidden="true" />
                 {connecting && state.connectionKind === "usb" ? messages.connecting : messages.connectUsb}
@@ -206,8 +262,8 @@ function App() {
           </Tabs>
           {connectionError && <p className="feedback" role="alert">{connectionError}</p>}
         </div>
-        <footer>
-          <FirmwareButton disabled={connecting} />
+        <footer className="flex flex-wrap items-center justify-center gap-x-2 text-center">
+          <FirmwareButton disabled={connecting} version={bundledVersion} />
         </footer>
       </main>
     );
@@ -281,14 +337,22 @@ function App() {
                 {wired ? <IconUsb size={16} aria-hidden="true" /> : <IconBluetooth size={16} aria-hidden="true" />}
                 <div className="device-identity">
                   <span>{state.deviceName}</span>
-                  <span className="device-status">{messages.connected}</span>
+                  <div className="device-status">
+                    <span>{messages.connected}</span>
+                    <span className="shrink-0">· {state.firmwareVersion ? `v${state.firmwareVersion}` : messages.firmwareVersionUnknown}</span>
+                    {upgradeLabel && (
+                      <span className="device-upgrade" role="img" aria-label={upgradeLabel} title={upgradeLabel}>
+                        <IconCircleArrowUp size={14} aria-hidden="true" />
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
               <Button
                 type="button" variant="outline" className="device" disabled={connecting}
                 title={state.deviceName} aria-label={connecting ? messages.reconnecting : messages.reconnect(state.deviceName)}
-                onClick={() => void player.connect()}
+                onClick={() => connectDevice()}
               >
                 {wired ? <IconPlugOff aria-hidden="true" /> : <IconBluetoothOff aria-hidden="true" />}
                 <span>{connecting ? messages.reconnecting : messages.disconnected}</span>

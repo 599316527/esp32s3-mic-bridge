@@ -1,4 +1,6 @@
+#include <string.h>
 #include "audio_protocol.h"
+#include "esp_app_desc.h"
 #include "tusb.h"
 #include "usb_audio_link.h"
 
@@ -6,6 +8,7 @@
 #define USB_AUDIO_COMMAND_REQUEST 0x41
 #define USB_MS_OS_REQUEST 0x42
 #define USB_AUDIO_SELECT_REQUEST 0x43
+#define USB_AUDIO_VERSION_REQUEST 0x44
 #define USB_AUDIO_HEADER_SIZE 12
 
 static stream_result_t last_result;
@@ -55,6 +58,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
         if (stage != CONTROL_STAGE_SETUP) return true;
         audio_protocol_status(status, last_result, 0, true, AUDIO_SOURCE_USB);
         return tud_control_xfer(rhport, request, status, sizeof(status));
+    case USB_AUDIO_VERSION_REQUEST: {
+        if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
+        if (stage != CONTROL_STAGE_SETUP) return true;
+        const char *version = esp_app_get_description()->version;
+        return tud_control_xfer(rhport, request, (void *)version, strlen(version));
+    }
     case USB_AUDIO_COMMAND_REQUEST:
         if (request->bmRequestType != 0x41 || request->wIndex != USB_AUDIO_LINK_INTERFACE ||
             request->wLength != sizeof(command)) return false;

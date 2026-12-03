@@ -4,6 +4,7 @@
 #include <string.h>
 #include "audio_protocol.h"
 #include "device_identity.h"
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -26,6 +27,18 @@ static const ble_uuid128_t service_uuid = AUDIO_UUID(1);
 static const ble_uuid128_t control_uuid = AUDIO_UUID(2);
 static const ble_uuid128_t data_uuid = AUDIO_UUID(3);
 static const ble_uuid128_t status_uuid = AUDIO_UUID(4);
+static const ble_uuid128_t version_uuid = AUDIO_UUID(5);
+
+static int access_version(uint16_t connection, uint16_t handle,
+                          struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    const char *version = esp_app_get_description()->version;
+    return os_mbuf_append(ctxt->om, version, strlen(version)) == 0 ?
+           0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
 
 static int access_status(uint16_t connection, uint16_t handle,
                          struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -72,6 +85,9 @@ static const struct ble_gatt_svc_def services[] = {{
         .arg = (void *)&data_uuid, .flags = BLE_GATT_CHR_F_WRITE_NO_RSP,
     }, {
         .uuid = &status_uuid.u, .access_cb = access_status,
+        .flags = BLE_GATT_CHR_F_READ,
+    }, {
+        .uuid = &version_uuid.u, .access_cb = access_version,
         .flags = BLE_GATT_CHR_F_READ,
     }, {0}},
 }, {0}};

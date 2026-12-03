@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { decodeFirmwareVersion } from "./firmware-version";
 import { messages } from "./i18n";
 import { SAMPLE_RATE } from "./pcm";
 import { connectUsb } from "./usb";
@@ -53,6 +54,7 @@ export function decodeStatus(view: DataView): AudioStatus {
 export type ConnectionKind = "bluetooth" | "usb";
 type AudioLink = {
   readonly name: string | undefined;
+  readonly firmwareVersion: string | undefined;
   readonly close: () => Promise<void>;
   readonly readStatus: () => Promise<DataView>;
   readonly writeCommand: (value: DataView<ArrayBuffer>) => Promise<void>;
@@ -84,7 +86,7 @@ function operation<T>(work: (link: AudioLink) => Promise<T>): Promise<T> {
   return task;
 }
 
-async function connectBluetooth(onDisconnect: () => void): Promise<AudioLink> {
+async function connectBluetooth(onDisconnect: () => void, verifyFirmware: (version: string | undefined) => void): Promise<AudioLink> {
   if (!("bluetooth" in navigator)) throw new ProtocolError(messages.errors.bluetoothUnavailable);
   let device: BluetoothDevice;
   try {
@@ -106,12 +108,18 @@ async function connectBluetooth(onDisconnect: () => void): Promise<AudioLink> {
   try {
     const server = await gatt.connect();
     const remote = await server.getPrimaryService(service);
+    const revision = await remote.getCharacteristic(uuid("5")).catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === "NotFoundError") return undefined;
+      throw error;
+    });
+    const firmwareVersion = revision && decodeFirmwareVersion(await revision.readValue());
+    verifyFirmware(firmwareVersion);
     const command = await remote.getCharacteristic(uuid("2"));
     const data = await remote.getCharacteristic(uuid("3"));
     const status = await remote.getCharacteristic(uuid("4"));
     device.addEventListener("gattserverdisconnected", onDisconnect, { once: true });
     return {
-      name: device.name, close,
+      name: device.name, firmwareVersion, close,
       readStatus: () => status.readValue(),
       writeCommand: value => command.writeValueWithResponse(value),
       writePacket: packet => data.writeValueWithoutResponse(packet),
@@ -122,19 +130,24 @@ async function connectBluetooth(onDisconnect: () => void): Promise<AudioLink> {
   }
 }
 
-export async function connect(kind: ConnectionKind, onDisconnect: () => void) {
+export async function connect(kind: ConnectionKind, onDisconnect: () => void, bundledVersion: string) {
   const lost = () => {
     if (connection?.lost !== lost) return;
     connection = undefined;
     onDisconnect();
   };
-  const link = await (kind === "usb" ? connectUsb(lost) : connectBluetooth(lost));
+  const verifyFirmware = (version: string | undefined): void => {
+    if (version && version.split(".")[0] !== bundledVersion.split(".")[0]) {
+      throw new ProtocolError(messages.errors.firmwareIncompatible(version, bundledVersion));
+    }
+  };
+  const link = await (kind === "usb" ? connectUsb(lost, verifyFirmware) : connectBluetooth(lost, verifyFirmware));
   const active = { link, lost, kind };
   connection = active;
   try {
     const status = await readAudio();
     if ((status.mtu === 0) !== (kind === "usb")) throw new ProtocolError(messages.errors.protocolVersion);
-    return { name: link.name, sampleRate: status.sampleRate };
+    return { name: link.name, sampleRate: status.sampleRate, firmwareVersion: link.firmwareVersion };
   } catch (error) {
     if (connection === active) {
       connection = undefined;

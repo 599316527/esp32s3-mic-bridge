@@ -67,6 +67,8 @@ sh scripts/build.sh
 
 Firmware and flashing arguments are generated in `build/`. The build also
 packages the firmware for browser flashing in `web/dist/firmware.json`.
+The same build writes `web/dist/firmware-version.json` for the version shown
+on the page and checked during connection.
 
 ## Flash in the browser
 
@@ -124,7 +126,8 @@ sample count and sample values, rather than relying only on firmware counters.
 
 Service UUID: `83b90001-0c40-4b33-ae46-8a7b612bed12`.
 Characteristics use the same suffix, with `0002` (control), `0003` (data),
-and `0004` (status). All multi-byte integers and PCM samples are little endian.
+`0004` (status), and `0005` (firmware version, read-only UTF-8).
+All multi-byte integers and PCM samples are little endian.
 
 | Characteristic | Operation | Value |
 | --- | --- | --- |
@@ -167,6 +170,7 @@ interface (class `ff`, subclass `42`, protocol `01`, hex). On that interface,
 vendor control request `0x40` (IN) reads status version 6. The status uses the
 same layout with the current microphone sample rate at offset 36, where BLE
 reports MTU. Request `0x43` (OUT, no payload) selects 48 kHz mode while idle.
+Request `0x44` (IN, up to 32 bytes) reads the firmware version as UTF-8.
 If the rate changes, reopen the device with the same serial number after it
 enumerates again. Request `0x41` (OUT) writes the same 5-byte command. Check
 the result in status after each command.
