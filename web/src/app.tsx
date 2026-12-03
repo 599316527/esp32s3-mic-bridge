@@ -9,15 +9,17 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  IconBluetooth, IconBluetoothOff, IconChevronDown, IconGripVertical, IconPlayerPauseFilled,
-  IconPlayerPlayFilled, IconPlayerStopFilled, IconPlus, IconSettings, IconTrash,
+  IconBluetooth, IconBluetoothOff, IconBroadcast, IconChevronDown, IconGripVertical, IconLoader2, IconPlayerPauseFilled,
+  IconPlayerStopFilled, IconPlugOff, IconPlus, IconSettings, IconTrash, IconUsb,
 } from "@tabler/icons-react";
 import { Button } from "./components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Input } from "./components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
 import { Switch } from "./components/ui/switch";
-import { BYTES_PER_SECOND } from "./pcm";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
+import { FirmwareButton } from "./firmware-dialog";
+import { language, messages } from "./i18n";
 import { player } from "./player";
 import type { Track } from "./player";
 import { Waveform } from "./waveform";
@@ -47,13 +49,13 @@ function SettingsButton({ state }: { state: PlayerState }) {
   return (
     <Popover onOpenChange={open => { if (open) setValue(String(state.preload)); else commit(); }}>
       <PopoverTrigger asChild>
-        <Button type="button" size="icon" variant="ghost" aria-label="设置" title="设置">
+        <Button type="button" size="icon" variant="ghost" aria-label={messages.settings} title={messages.settings}>
           <IconSettings aria-hidden="true" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" aria-label="播放设置" className="w-60 border-border">
+      <PopoverContent align="end" aria-label={messages.playbackSettings} className="w-60 border-border">
         <form onSubmit={event => { event.preventDefault(); commit(); }}>
-          <label className="mb-2 block text-sm font-medium" htmlFor="preload">预加载时长</label>
+          <label className="mb-2 block text-sm font-medium" htmlFor="preload">{messages.preloadDuration}</label>
           <div className="flex items-center gap-2">
             <Input
               ref={input} id="preload" type="number" min={3} max={30} step={1} required
@@ -61,11 +63,11 @@ function SettingsButton({ state }: { state: PlayerState }) {
               onChange={event => setValue(event.currentTarget.value)}
               onBlur={commit}
             />
-            <span className="text-sm text-muted-foreground">秒</span>
+            <span className="text-sm text-muted-foreground">{messages.seconds}</span>
           </div>
         </form>
         <div className="mt-4 flex items-center justify-between border-t border-border pt-3">
-          <label className="text-sm font-medium" htmlFor="loop-playback">循环播放</label>
+          <label className="text-sm font-medium" htmlFor="loop-playback">{messages.loop}</label>
           <Switch id="loop-playback" checked={state.loop} onCheckedChange={player.setLoop} />
         </div>
       </PopoverContent>
@@ -94,7 +96,7 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
       <Button
         type="button" size="icon" variant="ghost" className="drag-handle"
         ref={setActivatorNodeRef} {...attributes} {...listeners}
-        aria-label={`调整 ${track.file.name} 的顺序`}
+        aria-label={messages.reorderTrack(track.file.name)}
       >
         <IconGripVertical aria-hidden="true" />
       </Button>
@@ -102,20 +104,20 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
       <span className="track-duration">
         {peaks && (
           <>
-            <span className="sr-only">播放时长 </span>
-            {formatDuration((state.status?.played ?? 0) / BYTES_PER_SECOND)}
+            <span className="sr-only">{messages.playedTime} </span>
+            {formatDuration((state.status?.played ?? 0) / (state.sampleRate * 2))}
             {" / "}
-            <span className="sr-only">已加载时长 </span>
-            {formatDuration((state.status?.received ?? 0) / BYTES_PER_SECOND)}
+            <span className="sr-only">{messages.loadedTime} </span>
+            {formatDuration((state.status?.received ?? 0) / (state.sampleRate * 2))}
             {" / "}
-            <span className="sr-only">总时长 </span>
+            <span className="sr-only">{messages.totalTime} </span>
           </>
         )}
         {duration}
       </span>
       <Button
         type="button" size="icon-sm" variant="ghost" className="track-delete"
-        aria-label={`删除 ${track.file.name}`} title="删除音频" disabled={state.controlling}
+        aria-label={messages.deleteTrack(track.file.name)} title={messages.deleteAudio} disabled={state.controlling}
         onClick={() => void player.removeTracks(track.id)}
       >
         <IconTrash aria-hidden="true" />
@@ -127,6 +129,7 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
 
 function App() {
   const state = useSyncExternalStore(player.subscribe, player.snapshot);
+  const [connectionTab, setConnectionTab] = useState<NonNullable<PlayerState["connectionKind"]>>("bluetooth");
   const filePicker = useRef<HTMLInputElement>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -134,19 +137,78 @@ function App() {
   );
   const online = state.connection === "online";
   const connecting = state.connection === "connecting";
+  const wired = state.connectionKind === "usb" || (online && state.sampleRate === 48000);
   const playing = state.phase === "playing";
   const loading = state.phase === "preloading";
+  const playbackAction = playing ? messages.pause : messages.stream;
   const add = () => filePicker.current?.click();
+  const trackName = (id: number | string) => state.tracks.find(track => track.id === id)?.file.name ?? String(id);
 
   if (!state.entered) {
+    const connectionError = state.connectionKind === connectionTab ? state.error : "";
     return (
       <main className="connect-screen">
-        <Brand />
-        <img className="state-illustration" src="/illustrations/bluetooth-pairing.webp" width="264" height="176" alt="" />
-        <Button type="button" size="lg" disabled={connecting} onClick={() => void player.connect()}>
-          <IconBluetooth aria-hidden="true" />{connecting ? "正在连接" : "连接蓝牙设备"}
-        </Button>
-        {state.error && <p className="feedback" role="alert">{state.error}</p>}
+        <div className="connect-content">
+          <Brand />
+          <p className="connection-intro">{messages.connectionIntro}</p>
+          <Tabs
+            className="connection-tabs"
+            value={connectionTab}
+            onValueChange={value => setConnectionTab(value === "usb" ? "usb" : "bluetooth")}
+          >
+            <TabsList aria-label={messages.connectionMethod}>
+              <TabsTrigger value="bluetooth" disabled={connecting}>
+                <IconBluetooth aria-hidden="true" />{messages.bluetoothTab}
+              </TabsTrigger>
+              <TabsTrigger value="usb" disabled={connecting}>
+                <IconUsb aria-hidden="true" />{messages.usbTab}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="bluetooth" className="connection-panel">
+              <img
+                className="state-illustration connection-illustration"
+                src="/illustrations/bluetooth-routing.webp"
+                width="2172"
+                height="724"
+                alt={messages.bluetoothFlowAlt}
+              />
+              <p className="connection-mode-description">{messages.bluetoothModeDescription}</p>
+              <Button
+                type="button"
+                size="lg"
+                className="connection-bluetooth-button"
+                disabled={connecting}
+                onClick={() => void player.connect("bluetooth")}
+              >
+                <IconBluetooth aria-hidden="true" />
+                {connecting && state.connectionKind === "bluetooth" ? messages.connecting : messages.connectBluetooth}
+              </Button>
+            </TabsContent>
+            <TabsContent value="usb" className="connection-panel">
+              <img
+                className="state-illustration connection-illustration"
+                src="/illustrations/usb-routing.webp"
+                width="2172"
+                height="724"
+                alt={messages.usbFlowAlt}
+              />
+              <p className="connection-mode-description">{messages.usbModeDescription}</p>
+              <Button
+                type="button"
+                size="lg"
+                disabled={connecting}
+                onClick={() => void player.connect("usb")}
+              >
+                <IconUsb aria-hidden="true" />
+                {connecting && state.connectionKind === "usb" ? messages.connecting : messages.connectUsb}
+              </Button>
+            </TabsContent>
+          </Tabs>
+          {connectionError && <p className="feedback" role="alert">{connectionError}</p>}
+        </div>
+        <footer>
+          <FirmwareButton disabled={connecting} />
+        </footer>
       </main>
     );
   }
@@ -166,44 +228,47 @@ function App() {
           <div className="banner-group banner-start">
             <Brand />
             {state.tracks.length > 0 && (
-              <div className="banner-add" role="group" aria-label="播放列表操作">
+              <div className="banner-add" role="group" aria-label={messages.playlistActions}>
                 <Button
                   type="button" variant="outline" className="banner-add-main rounded-r-none"
-                  aria-label="添加音频" title="添加音频" disabled={state.controlling} onClick={add}
+                  aria-label={messages.addAudio} title={messages.addAudio} disabled={state.controlling} onClick={add}
                 >
-                  <IconPlus aria-hidden="true" /><span>添加音频</span>
+                  <IconPlus aria-hidden="true" /><span>{messages.addAudio}</span>
                 </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
                       type="button" size="icon" variant="outline" className="rounded-l-none border-l-0"
-                      aria-label="更多播放列表操作" title="更多播放列表操作" disabled={state.controlling}
+                      aria-label={messages.morePlaylistActions} title={messages.morePlaylistActions} disabled={state.controlling}
                     >
                       <IconChevronDown aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="border-border">
                     <DropdownMenuItem variant="destructive" onSelect={() => void player.removeTracks()}>
-                      <IconTrash aria-hidden="true" />清空列表
+                      <IconTrash aria-hidden="true" />{messages.clearPlaylist}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
             )}
           </div>
-          <div className="transport" role="group" aria-label="播放控制">
+          <div className="transport" role="group" aria-label={messages.controls}>
             <Button
-              type="button" size="icon" variant="ghost" className="transport-play"
-              aria-label={playing ? "暂停" : "播放"} title={playing ? "暂停" : "播放"}
+              type="button" variant="ghost" className="transport-play"
+              aria-label={playbackAction} title={playbackAction}
               disabled={!online || loading || state.controlling || state.tracks.length === 0}
               onClick={() => void player.togglePlayback()}
             >
-              {playing
-                ? <IconPlayerPauseFilled className="size-5" aria-hidden="true" />
-                : <IconPlayerPlayFilled className="size-5" aria-hidden="true" />}
+              {loading
+                ? <IconLoader2 className="size-5 animate-spin" aria-hidden="true" />
+                : playing
+                  ? <IconPlayerPauseFilled className="size-5" aria-hidden="true" />
+                  : <IconBroadcast className="size-5" aria-hidden="true" />}
+              <span>{playbackAction}</span>
             </Button>
             <Button
-              type="button" size="icon" variant="ghost" className="transport-stop" aria-label="停止" title="停止"
+              type="button" size="icon" variant="ghost" className="transport-stop" aria-label={messages.stop} title={messages.stop}
               disabled={!online || state.controlling || state.phase === "idle" || state.phase === "done"}
               onClick={() => void player.stop()}
             >
@@ -213,39 +278,51 @@ function App() {
           <div className="banner-group banner-end">
             {online ? (
               <div className="device device-online" title={state.deviceName}>
-                <IconBluetooth size={16} aria-hidden="true" />
+                {wired ? <IconUsb size={16} aria-hidden="true" /> : <IconBluetooth size={16} aria-hidden="true" />}
                 <div className="device-identity">
                   <span>{state.deviceName}</span>
-                  <span className="device-status">已连接</span>
+                  <span className="device-status">{messages.connected}</span>
                 </div>
               </div>
             ) : (
               <Button
                 type="button" variant="outline" className="device" disabled={connecting}
-                title={state.deviceName} aria-label={connecting ? "正在重连" : `重连 ${state.deviceName}`}
+                title={state.deviceName} aria-label={connecting ? messages.reconnecting : messages.reconnect(state.deviceName)}
                 onClick={() => void player.connect()}
               >
-                <IconBluetoothOff aria-hidden="true" /><span>{connecting ? "正在重连" : "已断开 · 重连"}</span>
+                {wired ? <IconPlugOff aria-hidden="true" /> : <IconBluetoothOff aria-hidden="true" />}
+                <span>{connecting ? messages.reconnecting : messages.disconnected}</span>
               </Button>
             )}
             <SettingsButton state={state} />
           </div>
         </div>
       </header>
-      <main className={state.tracks.length ? "playlist-page" : "playlist-page is-empty"} aria-label="播放列表">
+      <main className={state.tracks.length ? "playlist-page" : "playlist-page is-empty"} aria-label={messages.playlist}>
         {state.error && <p className="feedback" role="alert">{state.error}</p>}
-        {loading && <span className="sr-only" role="status">正在预加载</span>}
+        {loading && <span className="sr-only" role="status">{messages.preloading}</span>}
         {playing && state.status?.state === "buffering" && state.status.underruns > 0 && (
           <p className="feedback feedback-notice" role="status">{state.status.error}</p>
         )}
         {state.tracks.length === 0 ? (
           <>
             <img className="state-illustration" src="/illustrations/empty-playlist.webp" width="264" height="176" alt="" />
-            <Button type="button" disabled={state.controlling} onClick={add}><IconPlus aria-hidden="true" />添加音频</Button>
+            <Button type="button" disabled={state.controlling} onClick={add}><IconPlus aria-hidden="true" />{messages.addAudio}</Button>
           </>
         ) : (
           <DndContext
             sensors={sensors} collisionDetection={detectTrack}
+            accessibility={{
+              screenReaderInstructions: { draggable: messages.drag.instructions },
+              announcements: {
+                onDragStart: ({ active }) => messages.drag.start(trackName(active.id)),
+                onDragOver: ({ active, over }) => over && over.id !== active.id
+                  ? messages.drag.over(trackName(active.id), trackName(over.id)) : undefined,
+                onDragEnd: ({ active, over }) => over
+                  ? messages.drag.end(trackName(active.id)) : messages.drag.cancel(trackName(active.id)),
+                onDragCancel: ({ active }) => messages.drag.cancel(trackName(active.id)),
+              },
+            }}
             onDragEnd={({ active, over }) => { if (over) player.reorder(Number(active.id), Number(over.id)); }}
           >
             <SortableContext items={state.tracks.map(track => track.id)} strategy={verticalListSortingStrategy}>
@@ -262,4 +339,5 @@ function App() {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing application root");
+document.documentElement.lang = language;
 createRoot(root).render(<App />);

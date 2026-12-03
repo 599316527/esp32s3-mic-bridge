@@ -51,7 +51,7 @@ void app_main(void)
     ESP_ERROR_CHECK(audio_stream_init());
     ESP_ERROR_CHECK(usb_microphone_init());
     ESP_ERROR_CHECK(ble_audio_init());
-    ESP_LOGI(TAG, "USB microphone ready: 16000 Hz / mono / PCM16; PSRAM buffer: 4 MB");
+    ESP_LOGI(TAG, "USB microphone ready: 16 kHz via Bluetooth or 48 kHz via USB; PSRAM buffer: 4 MB");
     stream_state_t previous = STREAM_IDLE;
     playback_led_t previous_color = LED_RED;
 

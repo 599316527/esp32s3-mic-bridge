@@ -1,5 +1,6 @@
+import { messages } from "./i18n";
+
 export const SAMPLE_RATE = 16000;
-export const BYTES_PER_SECOND = SAMPLE_RATE * 2;
 const WAVEFORM_PEAK_COUNT = 512;
 
 export class AudioFileError extends Error {
@@ -12,13 +13,13 @@ export class AudioFileError extends Error {
 export function encodeMono(channels: readonly Float32Array[]): ArrayBuffer {
   const first = channels[0];
   if (first === undefined || first.length === 0) {
-    throw new AudioFileError("empty", "音频中没有采样数据。");
+    throw new AudioFileError("empty", messages.errors.audioEmpty);
   }
   if (first.length * 2 > 0x7fffffff) {
-    throw new AudioFileError("too-long", "转换后的 PCM 超过设备单次播放长度上限。");
+    throw new AudioFileError("too-long", messages.errors.audioTooLong);
   }
   if (channels.some(channel => channel.length !== first.length)) {
-    throw new AudioFileError("channels", "音频声道长度不一致。");
+    throw new AudioFileError("channels", messages.errors.channelLengths);
   }
   const output = new ArrayBuffer(first.length * 2);
   const samples = new DataView(output);
@@ -27,7 +28,7 @@ export function encodeMono(channels: readonly Float32Array[]): ArrayBuffer {
     for (const channel of channels) {
       const sample = channel[i];
       if (sample === undefined || !Number.isFinite(sample)) {
-        throw new AudioFileError("channels", "音频包含无效采样。");
+        throw new AudioFileError("channels", messages.errors.invalidSample);
       }
       sum += sample;
     }
@@ -59,8 +60,8 @@ export function waveformPeaks(samples: ArrayBuffer): Uint8Array {
   return peaks;
 }
 
-export async function decodeFile(file: File): Promise<ArrayBuffer> {
-  const context = new OfflineAudioContext(1, 1, SAMPLE_RATE);
+export async function decodeFile(file: File, sampleRate: number): Promise<ArrayBuffer> {
+  const context = new OfflineAudioContext(1, 1, sampleRate);
   const audio = await context.decodeAudioData(await file.arrayBuffer());
   const channels = Array.from({ length: audio.numberOfChannels }, (_, index) => audio.getChannelData(index));
   return encodeMono(channels);

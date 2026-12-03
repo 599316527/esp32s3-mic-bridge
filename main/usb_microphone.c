@@ -1,17 +1,56 @@
 #include "usb_microphone.h"
 
+#include <stdatomic.h>
+
 #include "audio_stream.h"
+#include "device/usbd_pvt.h"
 #include "esp_private/usb_phy.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "tusb.h"
 
+static _Atomic uint32_t microphone_rate = AUDIO_SAMPLE_RATE;
+static esp_timer_handle_t profile_timer;
+
+uint32_t usb_microphone_rate(void)
+{
+    return atomic_load(&microphone_rate);
+}
+
+static uint32_t selected_rate(void)
+{
+    return audio_stream_selected_source() == AUDIO_SOURCE_USB ? AUDIO_USB_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
+}
+
+static void apply_profile(void *arg)
+{
+    (void)arg;
+    if (usb_microphone_rate() == selected_rate()) return;
+    tud_disconnect();
+    atomic_store(&microphone_rate, 0);
+    audio_stream_usb(false);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    atomic_store(&microphone_rate, selected_rate());
+    tud_connect();
+}
+
+static void queue_profile_change(void *arg)
+{
+    usbd_defer_func(apply_profile, arg, false);
+}
+
+void usb_microphone_schedule_profile(void)
+{
+    // Let the host receive the WebUSB control response before disconnecting.
+    const esp_err_t result = esp_timer_start_once(profile_timer, 100000);
+    if (result != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(result);
+}
+
 static void usb_task(void *arg)
 {
     (void)arg;
-    while (1) {
-        tud_task();
-    }
+    while (1) tud_task();
 }
 
 static void playback_clock_task(void *arg)
@@ -39,6 +78,11 @@ esp_err_t usb_microphone_init(void)
     if (!tusb_init()) {
         return ESP_FAIL;
     }
+    const esp_timer_create_args_t profile_timer_config = {
+        .callback = queue_profile_change, .name = "usb_profile",
+    };
+    error = esp_timer_create(&profile_timer_config, &profile_timer);
+    if (error != ESP_OK) return error;
     if (xTaskCreatePinnedToCore(usb_task, "usb_audio", 4096, NULL, 20,
                                 NULL, 1) != pdPASS) {
         return ESP_ERR_NO_MEM;
@@ -55,9 +99,10 @@ bool tud_audio_tx_done_pre_load_cb(uint8_t rhport, uint8_t func_id,
     (void)func_id;
     (void)ep_in;
     (void)alt;
-    uint8_t packet[AUDIO_PACKET_BYTES];
-    audio_stream_usb_read(packet, sizeof(packet));
-    return tud_audio_write(packet, sizeof(packet)) == sizeof(packet);
+    uint8_t packet[AUDIO_MAX_PACKET_BYTES];
+    const size_t size = usb_microphone_rate() * 2u / 1000u;
+    audio_stream_usb_read(packet, size);
+    return tud_audio_write(packet, size) == size;
 }
 
 bool tud_audio_set_itf_cb(uint8_t rhport, const tusb_control_request_t *request)
@@ -80,6 +125,7 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, const tusb_control_request_t 
 void tud_umount_cb(void)
 {
     audio_stream_usb(false);
+    audio_stream_release(AUDIO_SOURCE_USB);
 }
 
 void tud_suspend_cb(bool remote_wakeup)

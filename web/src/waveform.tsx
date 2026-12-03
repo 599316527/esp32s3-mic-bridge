@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AudioStatus } from "./api";
+import { messages } from "./i18n";
 
 type WaveformProps = { peaks: Uint8Array; status: AudioStatus | undefined };
 
@@ -42,7 +43,7 @@ export function Waveform({ peaks, status }: WaveformProps) {
         viewBox={`0 0 ${width} 32`}
         preserveAspectRatio="none"
         role="img"
-        aria-label={`已播放 ${Math.round(played * 100)}%，已加载 ${Math.round(loaded * 100)}%`}
+        aria-label={messages.waveformProgress(Math.round(played * 100), Math.round(loaded * 100))}
       >
         <defs>
           <clipPath id={`${id}-played`}>

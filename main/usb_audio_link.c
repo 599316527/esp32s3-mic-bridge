@@ -1,0 +1,95 @@
+#include "audio_protocol.h"
+#include "tusb.h"
+#include "usb_audio_link.h"
+
+#define USB_AUDIO_STATUS_REQUEST 0x40
+#define USB_AUDIO_COMMAND_REQUEST 0x41
+#define USB_MS_OS_REQUEST 0x42
+#define USB_AUDIO_SELECT_REQUEST 0x43
+#define USB_AUDIO_HEADER_SIZE 12
+
+static stream_result_t last_result;
+
+// The OS descriptor binds WinUSB to the data interface only.
+static const struct __attribute__((packed)) {
+    uint8_t headers[26];
+    uint8_t compatible_id[20];
+    uint16_t property_header[4];
+    uint16_t property_name[21];
+    uint16_t property_data_size;
+    uint16_t property_data[40];
+} ms_os_descriptors = {
+    .headers = {
+        10, 0, 0, 0, 0, 0, 3, 6, 178, 0,
+        8, 0, 1, 0, 0, 0, 168, 0,
+        8, 0, 2, 0, USB_AUDIO_LINK_INTERFACE, 0, 160, 0,
+    },
+    .compatible_id = {20, 0, 3, 0, 'W', 'I', 'N', 'U', 'S', 'B'},
+    .property_header = {132, 4, 7, 42},
+    .property_name = u"DeviceInterfaceGUIDs",
+    .property_data_size = 80,
+    .property_data = u"{18A31AD8-7746-4D6F-9733-80A505BC1D81}\0",
+};
+_Static_assert(sizeof(ms_os_descriptors) == 178, "Microsoft OS descriptor length mismatch");
+
+const uint8_t *tud_descriptor_bos_cb(void)
+{
+    static const uint8_t bos[] = {
+        TUD_BOS_DESCRIPTOR(TUD_BOS_DESC_LEN + TUD_BOS_MICROSOFT_OS_DESC_LEN, 1),
+        TUD_BOS_MS_OS_20_DESCRIPTOR(sizeof(ms_os_descriptors), USB_MS_OS_REQUEST),
+    };
+    return bos;
+}
+
+bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_control_request_t *request)
+{
+    static uint8_t status[AUDIO_STATUS_SIZE];
+    static uint8_t command[5];
+    switch (request->bRequest) {
+    case USB_MS_OS_REQUEST:
+        if (request->bmRequestType != 0xc0 || request->wIndex != 7) return false;
+        return stage != CONTROL_STAGE_SETUP ||
+            tud_control_xfer(rhport, request, (void *)&ms_os_descriptors, sizeof(ms_os_descriptors));
+    case USB_AUDIO_STATUS_REQUEST:
+        if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
+        if (stage != CONTROL_STAGE_SETUP) return true;
+        audio_protocol_status(status, last_result, 0, true, AUDIO_SOURCE_USB);
+        return tud_control_xfer(rhport, request, status, sizeof(status));
+    case USB_AUDIO_COMMAND_REQUEST:
+        if (request->bmRequestType != 0x41 || request->wIndex != USB_AUDIO_LINK_INTERFACE ||
+            request->wLength != sizeof(command)) return false;
+        if (stage == CONTROL_STAGE_SETUP) {
+            command[0] = 0;
+            return tud_control_xfer(rhport, request, command, sizeof(command));
+        }
+        if (stage == CONTROL_STAGE_DATA) {
+            last_result = audio_stream_command(AUDIO_SOURCE_USB, command[0], audio_protocol_read32(command + 1));
+        }
+        return true;
+    case USB_AUDIO_SELECT_REQUEST:
+        if (request->bmRequestType != 0x41 || request->wIndex != USB_AUDIO_LINK_INTERFACE ||
+            request->wLength != 0) return false;
+        if (stage != CONTROL_STAGE_SETUP) return true;
+        if (audio_stream_select_source(AUDIO_SOURCE_USB) != STREAM_OK) return false;
+        return tud_control_status(rhport, request);
+    default:
+        return false;
+    }
+}
+
+void tud_vendor_rx_cb(uint8_t itf, const uint8_t *frame, uint16_t size)
+{
+    (void)itf;
+    if (size == 0) return;
+    if (size != CFG_TUD_VENDOR_EPSIZE) {
+        last_result = STREAM_INVALID;
+        return;
+    }
+    const uint32_t payload = audio_protocol_read32(frame + 8);
+    if (payload > size - USB_AUDIO_HEADER_SIZE) {
+        last_result = STREAM_INVALID;
+        return;
+    }
+    last_result = audio_stream_append(AUDIO_SOURCE_USB, audio_protocol_read32(frame),
+        audio_protocol_read32(frame + 4), frame + USB_AUDIO_HEADER_SIZE, payload);
+}

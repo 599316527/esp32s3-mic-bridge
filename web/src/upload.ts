@@ -1,5 +1,7 @@
 import { control, ProtocolError, readAudio, sendPacket } from "./api";
 import type { AudioStatus } from "./api";
+import { messages } from "./i18n";
+import { usbPayloadBytes } from "./usb";
 
 export type PreparedAudio = {
   readonly session: number;
@@ -15,7 +17,7 @@ async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: n
   while (offset < limit) {
     signal.throwIfAborted();
     if (status.session !== prepared.session || status.state === "failed" || status.state === "idle") {
-      throw new ProtocolError(status.error || "播放会话已被停止或替换。");
+      throw new ProtocolError(status.error || messages.errors.sessionStopped);
     }
     const available = status.capacity - status.buffered;
     const end = Math.min(limit, offset + available, offset + prepared.payload * 24);
@@ -41,10 +43,10 @@ async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: n
       signal.throwIfAborted();
       status = await readAudio();
       if (status.result !== 0 || status.state === "failed" || status.session !== prepared.session) {
-        throw new ProtocolError(status.error || "BLE 数据被设备拒绝，本次测试失败。");
+        throw new ProtocolError(status.error || messages.errors.packetRejected);
       }
       if (status.received === offset) break;
-      if (performance.now() > deadline) throw new ProtocolError("BLE 接收确认超时，请停止后重试。");
+      if (performance.now() > deadline) throw new ProtocolError(messages.errors.receiveTimeout);
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
     } while (true);
     update(status);
@@ -56,18 +58,20 @@ export async function prepare(pcm: ArrayBuffer, prefillSeconds: number, signal: 
   signal.throwIfAborted();
   await control("prefill", prefillSeconds);
   signal.throwIfAborted();
-  let status = await control("begin", pcm.byteLength);
+  let status = await readAudio();
   const linkDeadline = performance.now() + 15000;
   while (!status.link_ready) {
     signal.throwIfAborted();
-    if (performance.now() > linkDeadline) throw new ProtocolError("BLE 连接参数协商超时，请重新连接。");
+    if (performance.now() > linkDeadline) throw new ProtocolError(messages.errors.negotiationTimeout);
     await new Promise<void>((resolve) => setTimeout(resolve, 100));
     status = await readAudio();
   }
+  signal.throwIfAborted();
+  status = await control("begin", pcm.byteLength);
   const prepared = {
     session: status.session,
     offset: 0,
-    payload: Math.floor((Math.min(512, status.mtu - 3) - 8) / 2) * 2,
+    payload: status.mtu === 0 ? usbPayloadBytes : Math.floor((Math.min(512, status.mtu - 3) - 8) / 2) * 2,
     prefillSeconds,
   };
   signal.throwIfAborted();

@@ -2,7 +2,7 @@
 
 #include <assert.h>
 #include <string.h>
-#include "audio_stream.h"
+#include "audio_protocol.h"
 #include "device_identity.h"
 #include "esp_log.h"
 #include "host/ble_hs.h"
@@ -11,10 +11,11 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "usb_microphone.h"
 
 static const char *TAG = "ble_audio";
 static uint8_t address_type;
-static uint8_t last_result;
+static stream_result_t last_result;
 static struct ble_npl_callout link_timer;
 static uint16_t link_handle;
 static unsigned link_step;
@@ -26,38 +27,14 @@ static const ble_uuid128_t control_uuid = AUDIO_UUID(2);
 static const ble_uuid128_t data_uuid = AUDIO_UUID(3);
 static const ble_uuid128_t status_uuid = AUDIO_UUID(4);
 
-static uint32_t read32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
-           (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-static void write32(uint8_t *p, uint32_t value)
-{
-    for (unsigned i = 0; i < 4; ++i) p[i] = value >> (i * 8);
-}
-
 static int access_status(uint16_t connection, uint16_t handle,
                          struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)handle;
     (void)arg;
-    const stream_core_t s = audio_stream_status();
-    const uint16_t mtu = ble_att_mtu(connection);
-    uint8_t value[40] = {5, s.state, s.usb_active, last_result};
-    write32(value + 4, s.session);
-    write32(value + 8, s.total);
-    write32(value + 12, s.received);
-    write32(value + 16, s.played);
-    write32(value + 20, s.buffered);
-    write32(value + 24, s.capacity);
-    write32(value + 28, (uint32_t)s.prefill_bytes);
-    write32(value + 32, s.underruns);
-    value[36] = mtu;
-    value[37] = mtu >> 8;
-    value[38] = s.state == STREAM_BUFFERING && s.underruns ? 1 :
-        s.state == STREAM_FAILED && strcmp(s.error, "BLE packet rejected") == 0 ? 2 : 0;
-    value[39] = link_step >= 3;
+    uint8_t value[AUDIO_STATUS_SIZE];
+    const bool ready = link_step >= 3 && usb_microphone_rate() == AUDIO_SAMPLE_RATE;
+    audio_protocol_status(value, last_result, ble_att_mtu(connection), ready, AUDIO_SOURCE_BLE);
     return os_mbuf_append(ctxt->om, value, sizeof(value)) == 0 ?
            0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
@@ -70,27 +47,17 @@ static int access_write(uint16_t connection, uint16_t handle,
     uint8_t value[512];
     uint16_t size;
     if (ble_hs_mbuf_to_flat(ctxt->om, value, sizeof(value), &size) != 0) {
-        if (arg == &data_uuid) audio_stream_fail("BLE packet rejected");
+        last_result = STREAM_INVALID;
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
     stream_result_t result = STREAM_INVALID;
     if (arg == &data_uuid) {
-        if (size > 8) result = audio_stream_append(read32(value), read32(value + 4),
-                                                   value + 8, size - 8);
+        if (size >= 8) result = audio_stream_append(AUDIO_SOURCE_BLE,
+            audio_protocol_read32(value), audio_protocol_read32(value + 4), value + 8, size - 8);
     } else if (size == 5) {
-        const uint32_t number = read32(value + 1);
-        switch (value[0]) {
-        case 1: result = audio_stream_begin(number); break;
-        case 2: result = audio_stream_arm(number); break;
-        case 3: result = audio_stream_stop(number); break;
-        case 4: result = audio_stream_pause(number); break;
-        case 5: result = audio_stream_resume(number); break;
-        case 6: result = audio_stream_set_prefill_seconds(number); break;
-        default: break;
-        }
+        result = audio_stream_command(AUDIO_SOURCE_BLE, value[0], audio_protocol_read32(value + 1));
     }
     last_result = result;
-    if (arg == &data_uuid && result != STREAM_OK) audio_stream_fail("BLE packet rejected");
     return result == STREAM_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
 }
 
@@ -145,6 +112,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             break;
         }
         ESP_LOGI(TAG, "connected handle=%u", event->connect.conn_handle);
+        audio_stream_select_source(AUDIO_SOURCE_BLE);
         link_handle = event->connect.conn_handle;
         link_step = 0;
         ble_npl_callout_reset(&link_timer, ble_npl_time_ms_to_ticks32(3000));

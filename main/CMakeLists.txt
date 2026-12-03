@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS "main.c" "stream_core.c" "audio_stream.c" "usb_microphone.c"
-         "usb_descriptors.c" "ble_audio.c" "device_identity.c"
+         "usb_descriptors.c" "usb_audio_link.c" "ble_audio.c"
+         "audio_protocol.c" "device_identity.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES esp_psram spi_flash esp_timer nvs_flash usb bt
     WHOLE_ARCHIVE)

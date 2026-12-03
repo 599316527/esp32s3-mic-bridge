@@ -1,6 +1,7 @@
 import { connect, control, readAudio } from "./api";
-import type { AudioStatus } from "./api";
-import { BYTES_PER_SECOND, decodeFile, waveformPeaks } from "./pcm";
+import type { AudioStatus, ConnectionKind } from "./api";
+import { messages } from "./i18n";
+import { SAMPLE_RATE, decodeFile, waveformPeaks } from "./pcm";
 import { play, prepare } from "./upload";
 import type { PreparedAudio } from "./upload";
 
@@ -9,7 +10,9 @@ export type Track = { id: number; file: File; duration: number | undefined };
 type PlayerState = {
   entered: boolean;
   connection: "offline" | "connecting" | "online";
+  connectionKind: ConnectionKind | undefined;
   deviceName: string;
+  sampleRate: number;
   tracks: Track[];
   currentId: number | undefined;
   peaks: Uint8Array | undefined;
@@ -22,7 +25,7 @@ type PlayerState = {
 };
 
 let state: PlayerState = {
-  entered: false, connection: "offline", deviceName: "",
+  entered: false, connection: "offline", connectionKind: undefined, deviceName: "", sampleRate: SAMPLE_RATE,
   tracks: [], currentId: undefined, peaks: undefined, status: undefined,
   phase: "idle", controlling: false, preload: 3, loop: false, error: "",
 };
@@ -59,14 +62,14 @@ async function resetDevice(signal?: AbortSignal): Promise<void> {
   }
 }
 
-async function openConnection(): Promise<void> {
-  if (state.connection !== "offline") return;
+async function openConnection(kind = state.connectionKind): Promise<void> {
+  if (!kind || state.connection !== "offline") return;
   const epoch = ++connectionEpoch;
-  publish({ connection: "connecting", error: "" });
+  publish({ connection: "connecting", connectionKind: kind, error: "" });
   try {
-    const connected = await connect(disconnect);
+    const connected = await connect(kind, disconnect);
     if (epoch !== connectionEpoch) return;
-    publish({ entered: true, connection: "online", deviceName: connected.name || "MicBridge" });
+    publish({ entered: true, connection: "online", deviceName: connected.name || "MicBridge", sampleRate: connected.sampleRate });
     void preloadFirst();
   } catch (error) {
     if (epoch === connectionEpoch) {
@@ -133,11 +136,12 @@ function updateProgress(status: AudioStatus): void {
 async function loadTrack(track: Track, signal: AbortSignal): Promise<NonNullable<typeof prepared>> {
   if (prepared?.id === track.id && prepared.transfer.prefillSeconds === state.preload) return prepared;
   const preload = state.preload;
+  const sampleRate = state.sampleRate;
   prepared = undefined;
   publish({ phase: "preloading", currentId: track.id, peaks: undefined, status: undefined, error: "" });
-  const pcm = await decodeFile(track.file);
+  const pcm = await decodeFile(track.file, sampleRate);
   signal.throwIfAborted();
-  setDuration(track.id, pcm.byteLength / BYTES_PER_SECOND);
+  setDuration(track.id, pcm.byteLength / (sampleRate * 2));
   publish({ peaks: waveformPeaks(pcm) });
   await resetDevice(signal);
   const transfer = await prepare(pcm, preload, signal, status => {
@@ -199,10 +203,10 @@ async function start(): Promise<void> {
         signal.throwIfAborted();
         const status = await readAudio();
         signal.throwIfAborted();
-        if (status.session !== transfer.session) throw new Error("播放会话已被替换。");
+        if (status.session !== transfer.session) throw new Error(messages.errors.sessionReplaced);
         updateProgress(status);
         if (status.state === "done") break;
-        if (status.state === "failed") throw new Error(status.error || "播放失败。");
+        if (status.state === "failed") throw new Error(status.error || messages.errors.playbackFailed);
         await new Promise<void>(resolve => setTimeout(resolve, 250));
       }
       played.add(track.id);

@@ -14,7 +14,6 @@ from collections.abc import Buffer
 from pathlib import Path
 from typing import Protocol
 
-import sounddevice as sd
 from bleak import BleakClient, BleakScanner
 
 SERVICE = "83b90001-0c40-4b33-ae46-8a7b612bed12"
@@ -50,13 +49,6 @@ async def verify(source: Path) -> None:
     captured: list[bytes] = []
     capture_errors: list[str] = []
 
-    def capture(
-        data: Buffer, _frames: int, _time: CaptureTime, flags: sd.CallbackFlags
-    ) -> None:
-        captured.append(bytes(data))
-        if flags:
-            capture_errors.append(str(flags))
-
     async with BleakClient(device, timeout=15) as client:
         deadline = time.monotonic() + 20
         while not (await client.read_gatt_char(STATUS))[39]:
@@ -65,11 +57,21 @@ async def verify(source: Path) -> None:
             await asyncio.sleep(0.1)
         state = await client.read_gatt_char(STATUS)
         old_session = struct.unpack_from("<I", state, 4)[0]
-        await client.write_gatt_char(
-            CONTROL, struct.pack("<BI", 3, old_session), response=True
-        )
+        if state[1] in (1, 2, 3, 6):
+            await client.write_gatt_char(
+                CONTROL, struct.pack("<BI", 3, old_session), response=True
+            )
+        import sounddevice as sd
+
+        def capture(
+            data: Buffer, _frames: int, _time: CaptureTime, flags: sd.CallbackFlags
+        ) -> None:
+            captured.append(bytes(data))
+            if flags:
+                capture_errors.append(str(flags))
+
         with sd.RawInputStream(
-            device="ESP32S3 Test Microphone",
+            device="BridgeMic-" + (device.name or "")[-4:],
             samplerate=16000,
             channels=1,
             dtype="float32",

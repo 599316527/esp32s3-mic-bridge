@@ -7,6 +7,8 @@ void stream_core_init(stream_core_t *stream, uint8_t *data, size_t capacity)
     *stream = (stream_core_t){
         .data = data,
         .capacity = capacity,
+        .sample_rate = AUDIO_SAMPLE_RATE,
+        .prefill_seconds = AUDIO_MIN_PREFILL_SECONDS,
         .prefill_bytes = AUDIO_PREFILL_BYTES,
         .error = "",
     };
@@ -21,11 +23,12 @@ stream_result_t stream_core_set_prefill_seconds(stream_core_t *stream, uint32_t 
         stream->state == STREAM_PLAYING || stream->state == STREAM_PAUSED) {
         return STREAM_CONFLICT;
     }
-    stream->prefill_bytes = AUDIO_BYTES_PER_SECOND * seconds;
+    stream->prefill_seconds = seconds;
+    stream->prefill_bytes = stream->sample_rate * 2u * seconds;
     return STREAM_OK;
 }
 
-stream_result_t stream_core_begin(stream_core_t *stream, uint32_t total)
+stream_result_t stream_core_begin(stream_core_t *stream, uint32_t total, uint32_t sample_rate)
 {
     if (total == 0 || total % 2 != 0 || total > INT32_MAX) {
         return STREAM_INVALID;
@@ -35,6 +38,8 @@ stream_result_t stream_core_begin(stream_core_t *stream, uint32_t total)
         return STREAM_CONFLICT;
     }
     stream->session++;
+    stream->sample_rate = sample_rate;
+    stream->prefill_bytes = sample_rate * 2u * stream->prefill_seconds;
     stream->total = total;
     stream->received = stream->played = stream->underruns = 0;
     stream->head = stream->buffered = 0;

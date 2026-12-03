@@ -4,16 +4,15 @@
 #include "stream_core.h"
 
 esp_err_t audio_stream_init(void);
-stream_result_t audio_stream_set_prefill_seconds(uint32_t seconds);
-stream_result_t audio_stream_begin(uint32_t total);
-stream_result_t audio_stream_append(uint32_t session, uint32_t offset,
+typedef enum { AUDIO_SOURCE_BLE, AUDIO_SOURCE_USB } audio_source_t;
+
+stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument);
+stream_result_t audio_stream_select_source(audio_source_t source);
+audio_source_t audio_stream_selected_source(void);
+stream_result_t audio_stream_append(audio_source_t source, uint32_t session, uint32_t offset,
                                     const uint8_t *data, size_t size);
-stream_result_t audio_stream_arm(uint32_t session);
-stream_result_t audio_stream_pause(uint32_t session);
-stream_result_t audio_stream_resume(uint32_t session);
-stream_result_t audio_stream_stop(uint32_t session);
 stream_core_t audio_stream_status(void);
 void audio_stream_usb(bool active);
 void audio_stream_clock(void);
 void audio_stream_usb_read(uint8_t *output, size_t size);
-void audio_stream_fail(const char *error);
+void audio_stream_release(audio_source_t source);

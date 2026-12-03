@@ -10,7 +10,7 @@ static void short_file_keeps_exact_samples_and_zero_pads_final_packet(void)
     const uint8_t input[] = {0x00, 0x80, 0xff, 0x7f, 0x42, 0x12};
     stream_core_t stream;
     stream_core_init(&stream, ring, sizeof(ring));
-    assert(stream_core_begin(&stream, sizeof(input)) == STREAM_OK);
+    assert(stream_core_begin(&stream, sizeof(input), AUDIO_SAMPLE_RATE) == STREAM_OK);
     assert(stream_core_append(&stream, input, sizeof(input), 0) == STREAM_OK);
     assert(stream_core_arm(&stream) == STREAM_OK);
     stream_core_usb(&stream, true);
@@ -24,12 +24,12 @@ static void short_file_keeps_exact_samples_and_zero_pads_final_packet(void)
 
 static void playback_advances_without_usb_capture(void)
 {
-    uint8_t ring[128], packet[96];
-    uint8_t input[128];
+    uint8_t ring[2 * AUDIO_PACKET_BYTES], packet[AUDIO_PACKET_BYTES];
+    uint8_t input[sizeof(ring)];
     for (size_t i = 0; i < sizeof(input); ++i) input[i] = (uint8_t)(i + 1);
     stream_core_t stream;
     stream_core_init(&stream, ring, sizeof(ring));
-    assert(stream_core_begin(&stream, sizeof(input)) == STREAM_OK);
+    assert(stream_core_begin(&stream, sizeof(input), AUDIO_SAMPLE_RATE) == STREAM_OK);
     assert(stream_core_append(&stream, input, sizeof(input), 0) == STREAM_OK);
     assert(stream_core_arm(&stream) == STREAM_OK);
     stream_core_render(&stream, packet, sizeof(packet));
@@ -49,7 +49,7 @@ static void streaming_across_ring_wrap_preserves_every_byte(void)
     for (size_t i = 0; i < sizeof(input); ++i) input[i] = (uint8_t)((i * 73 + i / 251) % 256);
     stream_core_t stream;
     stream_core_init(&stream, ring, sizeof(ring));
-    assert(stream_core_begin(&stream, sizeof(input)) == STREAM_OK);
+    assert(stream_core_begin(&stream, sizeof(input), AUDIO_SAMPLE_RATE) == STREAM_OK);
     assert(stream_core_append(&stream, input, AUDIO_PREFILL_BYTES, 0) == STREAM_OK);
     assert(stream_core_arm(&stream) == STREAM_OK);
     stream_core_usb(&stream, true);
@@ -78,7 +78,7 @@ static void underrun_pauses_until_three_seconds_or_remaining_audio_is_buffered(v
     uint8_t packet[AUDIO_PACKET_BYTES];
     stream_core_t stream;
     stream_core_init(&stream, ring, sizeof(ring));
-    assert(stream_core_begin(&stream, sizeof(input) + 96) == STREAM_OK);
+    assert(stream_core_begin(&stream, sizeof(input) + 96, AUDIO_SAMPLE_RATE) == STREAM_OK);
     assert(stream_core_append(&stream, input, sizeof(input), 0) == STREAM_OK);
     assert(stream_core_arm(&stream) == STREAM_OK);
     stream_core_usb(&stream, true);
@@ -105,9 +105,9 @@ static void invalid_chunks_cannot_replace_or_duplicate_audio(void)
     const uint8_t input[] = {1, 2, 3, 4, 5, 6, 7, 8};
     stream_core_t stream;
     stream_core_init(&stream, ring, sizeof(ring));
-    assert(stream_core_begin(&stream, 3) == STREAM_INVALID);
-    assert(stream_core_begin(&stream, 10) == STREAM_OK);
-    assert(stream_core_begin(&stream, 10) == STREAM_CONFLICT);
+    assert(stream_core_begin(&stream, 3, AUDIO_SAMPLE_RATE) == STREAM_INVALID);
+    assert(stream_core_begin(&stream, 10, AUDIO_SAMPLE_RATE) == STREAM_OK);
+    assert(stream_core_begin(&stream, 10, AUDIO_SAMPLE_RATE) == STREAM_CONFLICT);
     assert(stream_core_arm(&stream) == STREAM_INVALID);
     assert(stream_core_append(&stream, input, 3, 0) == STREAM_INVALID);
     assert(stream_core_append(&stream, input, sizeof(input), 0) == STREAM_OK);
@@ -124,7 +124,7 @@ static void recording_disconnect_does_not_stop_playback(void)
     const uint8_t input[] = {1, 2, 3, 4};
     stream_core_t stream;
     stream_core_init(&stream, ring, sizeof(ring));
-    assert(stream_core_begin(&stream, sizeof(input)) == STREAM_OK);
+    assert(stream_core_begin(&stream, sizeof(input), AUDIO_SAMPLE_RATE) == STREAM_OK);
     assert(stream_core_append(&stream, input, sizeof(input), 0) == STREAM_OK);
     assert(stream_core_arm(&stream) == STREAM_OK);
     stream_core_usb(&stream, true);
@@ -137,6 +137,19 @@ static void recording_disconnect_does_not_stop_playback(void)
     assert(stream.played == sizeof(input));
 }
 
+static void usb_preloads_three_seconds_at_48_khz(void)
+{
+    static uint8_t ring[288096];
+    static const uint8_t input[288000] = {1, 2};
+    stream_core_t stream;
+    stream_core_init(&stream, ring, sizeof(ring));
+    assert(stream_core_begin(&stream, sizeof(ring), AUDIO_USB_SAMPLE_RATE) == STREAM_OK);
+    assert(stream_core_append(&stream, input, sizeof(input) - 2, 0) == STREAM_OK);
+    assert(stream_core_arm(&stream) == STREAM_INVALID);
+    assert(stream_core_append(&stream, input + sizeof(input) - 2, 2, sizeof(input) - 2) == STREAM_OK);
+    assert(stream_core_arm(&stream) == STREAM_OK);
+}
+
 int main(void)
 {
     short_file_keeps_exact_samples_and_zero_pads_final_packet();
@@ -145,5 +158,6 @@ int main(void)
     underrun_pauses_until_three_seconds_or_remaining_audio_is_buffered();
     invalid_chunks_cannot_replace_or_duplicate_audio();
     recording_disconnect_does_not_stop_playback();
-    puts("stream_core: 6 scenarios passed");
+    usb_preloads_three_seconds_at_48_khz();
+    puts("stream_core: 7 scenarios passed");
 }

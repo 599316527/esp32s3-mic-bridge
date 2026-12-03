@@ -1,12 +1,17 @@
 # MicBridge · 音频控制台
 
-This localhost control page sends audio to the ESP32-S3 over BLE and monitors
+This control page sends audio to the ESP32-S3 over Bluetooth or USB and monitors
 the board's USB microphone output. It uses local assets and system fonts so it
 works without an internet connection.
 
 ## Spacing and layout
 
 Layout: the document scrolls with the playlist and the playback banner sticks to the top. The banner groups brand and add, transport, then device and settings. Its groups wrap at phone widths. There is no inner playlist scroller.
+
+Layout: the connection screen keeps the Bluetooth and USB tabs in one stable row and centers the
+selected illustration -> tab-strip (https://github.com/changeroa/StyleGallery/blob/main/patterns/in-line-grouping/tab-strip.md); scroll owner: .connect-screen; anti-patterns: keep each mode's illustration beside its own action, without nested scrolling.
+The firmware button stays centered in the page footer. The firmware dialog stacks the USB
+instruction, status or progress, and actions within the existing page gutters.
 
 ## Tokens
 
@@ -24,10 +29,16 @@ The theme follows the system. The controls use shadcn/ui Button, Popover, Input 
 Primary action: connect MicBridge, then add audio or play the prepared playlist.
 Show track name, duration, reorder handle and the current track waveform. Place the 3–30 second preload input and loop switch in the settings popover. Show connection and recovery actions in the banner.
 
+The firmware dialog identifies the COM port to use. Its primary action opens
+the serial picker and starts flashing the bundled firmware. Show only the
+current stage, write progress, result, and a recovery action when needed.
+
 ## Components and behavior
 
 The header and browser tab share a rounded triangular logo with a waveform cutout.
-The connection screen opens the playlist on success. The playlist stays open if
+The connection screen gives a short product introduction, starts on Bluetooth
+and uses two tabs to select Bluetooth or USB. Each tab shows the audio route and
+its own connect action. Successful connection opens the playlist. The playlist stays open if
 the device disconnects. Reconnect from the device button in the banner.
 The connection and empty playlist screens each place a transparent spot
 illustration above their primary action.
@@ -39,15 +50,25 @@ during preload and playback. Stop retains the playlist.
 
 | State | Visible result | Next action | Requests |
 |---|---|---|---|
-| Initial | Centered Bluetooth connection button | Connect | User-initiated device chooser |
+| Initial | Bluetooth tab with its audio route and connect action | Choose a connection mode | None |
+| USB tab selected | USB audio route and connect action | Connect to MicBridge | None |
+| Connecting | Selected tab's action indicates progress | Wait or cancel in the browser chooser | Open the selected device and read status |
+| Connection failed | Error below the selected tab | Retry or choose another tab | No background reconnect |
 | Playlist empty | Centered add button | Add files | Local file selection |
-| Preloading | Current waveform and disabled play control | Stop or wait | BLE writes and acknowledged offsets |
+| Preloading | Current waveform and disabled play control | Stop or wait | Audio writes and acknowledged offsets |
 | Ready | Selected duration loaded, or the whole shorter clip | Play or reorder | Local control |
 | Playing or paused | Current waveform and transport controls | Play, pause or stop | Chunks with backpressure |
-| Disconnected | Playlist retained and reconnect button shown | Reconnect | Known device GATT connection |
+| Disconnected | Playlist retained and reconnect button shown | Reconnect | Reopen the selected Bluetooth or USB device |
+| Firmware dialog ready | COM Type-C instruction and serial picker action | Select a port | None until the user acts |
+| Serial unavailable | Desktop browser requirement | Close | None |
+| Serial picker open | Waiting for a port | Select or cancel in the browser | Web Serial permission request |
+| Preparing firmware | Loading or connecting status | Wait | Fetch bundled image and detect the board |
+| Flashing | Write progress, then verification and restart | Wait | Write and verify flash, then reset |
+| Firmware failed | Failure and recovery details | Retry or close | None until retry |
+| Firmware installed | Completion status | Close | None |
 
 The page never requests browser microphone permission: USB recording belongs to
-the target application. Closing the page can stop the BLE supply; an underrun
+the target application. Closing the page can stop the audio supply; an underrun
 pauses the current track until the selected loading duration has loaded.
 
 ## Design state

@@ -76,10 +76,28 @@ button:not(:disabled) { cursor: pointer; }
 .connect-screen {
   min-block-size: 100dvh;
   display: grid;
-  place-content: center;
+  grid-template-rows: 1fr auto;
   justify-items: center;
   gap: 24px;
   padding: var(--gutter);
+}
+
+.connect-content {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 24px;
+  inline-size: min(520px, 100%);
+}
+
+.connection-tabs {
+  inline-size: 100%;
+}
+
+.connection-panel {
+  display: grid;
+  justify-items: center;
+  gap: 24px;
 }
 
 .brand {
@@ -97,11 +115,43 @@ button:not(:disabled) { cursor: pointer; }
 .connect-screen .brand { font-size: 28px; }
 .connect-screen .brand img { width: 52px; height: 52px; }
 
+.connection-intro {
+  max-inline-size: 480px;
+  margin: 0;
+  color: var(--muted-ink);
+  font-size: 16px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.connection-mode-description {
+  max-inline-size: 480px;
+  margin: 0;
+  color: var(--muted-ink);
+  font-size: 16px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.connection-bluetooth-button {
+  background-color: var(--smoke-blue);
+  color: white;
+}
+
+.connection-bluetooth-button:not(:disabled):hover {
+  background-color: color-mix(in srgb, var(--smoke-blue) 88%, black);
+}
+
 .state-illustration {
-  inline-size: min(264px, 64vw);
+  inline-size: min(480px, 86vw);
   block-size: auto;
   aspect-ratio: 3 / 2;
   object-fit: contain;
+}
+
+.connection-illustration {
+  inline-size: min(520px, 100%);
+  aspect-ratio: auto;
 }
 
 .banner {
@@ -144,8 +194,11 @@ button:not(:disabled) { cursor: pointer; }
 }
 
 .transport .transport-play {
-  inline-size: 42px;
+  inline-size: auto;
+  min-inline-size: 42px;
   block-size: 42px;
+  padding-inline: 12px;
+  border-radius: 999px;
   background: var(--action);
   color: var(--action-ink);
   box-shadow: inset 0 1px #fff5, inset 0 -2px #34281724;

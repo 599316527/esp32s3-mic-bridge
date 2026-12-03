@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { messages } from "./i18n";
+import { SAMPLE_RATE } from "./pcm";
+import { connectUsb } from "./usb";
 
 const service = "83b90001-0c40-4b33-ae46-8a7b612bed12";
 const uuid = (id: string): string => `83b9000${id}-0c40-4b33-ae46-8a7b612bed12`;
@@ -16,7 +19,8 @@ const audioSchema = z.object({
   prefill: count.positive(),
   underruns: count,
   usb_active: z.boolean(),
-  mtu: z.number().int().min(23).max(517),
+  mtu: z.union([z.literal(0), z.number().int().min(23).max(517)]),
+  sampleRate: z.union([z.literal(SAMPLE_RATE), z.literal(48000)]),
   result: count.max(3),
   link_ready: z.boolean(),
 }).readonly();
@@ -27,37 +31,51 @@ export class ProtocolError extends Error {
 }
 
 export function decodeStatus(view: DataView): AudioStatus {
-  if (view.byteLength !== 40 || view.getUint8(0) !== 5) {
-    throw new ProtocolError("设备协议版本或状态长度不匹配，请更新固件与网页。");
+  const version = view.byteLength === 40 ? view.getUint8(0) : 0;
+  if (version !== 5 && version !== 6) {
+    throw new ProtocolError(messages.errors.protocolVersion);
   }
   const error = view.getUint8(38);
+  const linkParameter = view.getUint16(36, true);
   return audioSchema.parse({
     state: states[view.getUint8(1)], usb_active: view.getUint8(2) === 1,
     result: view.getUint8(3), session: view.getUint32(4, true),
     total: view.getUint32(8, true), received: view.getUint32(12, true),
     played: view.getUint32(16, true), buffered: view.getUint32(20, true),
     capacity: view.getUint32(24, true), prefill: view.getUint32(28, true),
-    underruns: view.getUint32(32, true), mtu: view.getUint16(36, true),
+    underruns: view.getUint32(32, true), mtu: version === 6 ? 0 : linkParameter,
+    sampleRate: version === 6 ? linkParameter : SAMPLE_RATE,
     link_ready: view.getUint8(39) === 1,
-    error: error === 1 ? "音频预加载不足，正在等待续播。" :
-      error === 2 ? "BLE 音频包顺序或长度错误，本次测试失败。" : "",
+    error: error === 1 ? messages.errors.underrun : error === 2 ? messages.errors.packetInvalid : "",
   });
 }
 
-let device: BluetoothDevice | undefined;
-let controlCharacteristic: BluetoothRemoteGATTCharacteristic | undefined;
-let dataCharacteristic: BluetoothRemoteGATTCharacteristic | undefined;
-let statusCharacteristic: BluetoothRemoteGATTCharacteristic | undefined;
+export type ConnectionKind = "bluetooth" | "usb";
+type AudioLink = {
+  readonly name: string | undefined;
+  readonly close: () => Promise<void>;
+  readonly readStatus: () => Promise<DataView>;
+  readonly writeCommand: (value: DataView<ArrayBuffer>) => Promise<void>;
+  readonly writePacket: (packet: Uint8Array<ArrayBuffer>) => Promise<void>;
+};
+
+let bluetoothDevice: BluetoothDevice | undefined;
+let connection: { readonly link: AudioLink; readonly lost: () => void; readonly kind: ConnectionKind } | undefined;
 let queue: Promise<void> = Promise.resolve();
 
-function operation<T>(work: () => Promise<T>): Promise<T> {
+function operation<T>(work: (link: AudioLink) => Promise<T>): Promise<T> {
+  const active = connection;
   const task = queue.then(async () => {
+    if (!active || connection !== active) throw new ProtocolError(messages.errors.notConnected);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await Promise.race([work(), new Promise<never>((_, reject) => {
+      return await Promise.race([work(active.link), new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          device?.gatt?.disconnect();
-          reject(new ProtocolError("BLE 操作超时，请重新连接。"));
+          if (connection === active) {
+            active.lost();
+            void active.link.close().catch(error => console.warn(error));
+          }
+          reject(new ProtocolError(active.kind === "usb" ? messages.errors.usbTimeout : messages.errors.bluetoothTimeout));
         }, 15000);
       })]);
     } finally { clearTimeout(timer); }
@@ -66,42 +84,83 @@ function operation<T>(work: () => Promise<T>): Promise<T> {
   return task;
 }
 
-export async function connect(onDisconnect: () => void): Promise<{ name: string | undefined; status: AudioStatus }> {
-  if (!("bluetooth" in navigator)) throw new ProtocolError("请使用支持 Web Bluetooth 的 Chrome，并通过 localhost 或 HTTPS 打开网页。");
-  if (device === undefined) {
-    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] });
-    device.addEventListener("gattserverdisconnected", onDisconnect);
+async function connectBluetooth(onDisconnect: () => void): Promise<AudioLink> {
+  if (!("bluetooth" in navigator)) throw new ProtocolError(messages.errors.bluetoothUnavailable);
+  let device: BluetoothDevice;
+  try {
+    device = bluetoothDevice ?? await navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] });
+  } catch (error) {
+    if ((error instanceof DOMException && error.name === "NotFoundError") ||
+        (error instanceof Error && error.message === "User cancelled the requestDevice() chooser.")) {
+      throw new ProtocolError(messages.errors.deviceChooserCancelled);
+    }
+    throw error;
   }
-  if (device.gatt === undefined) throw new ProtocolError("设备未提供 GATT 服务。");
-  const server = await device.gatt.connect();
-  const remote = await server.getPrimaryService(service);
-  controlCharacteristic = await remote.getCharacteristic(uuid("2"));
-  dataCharacteristic = await remote.getCharacteristic(uuid("3"));
-  statusCharacteristic = await remote.getCharacteristic(uuid("4"));
-  return { name: device.name, status: await readAudio() };
+  bluetoothDevice = device;
+  const gatt = device.gatt;
+  if (!gatt) throw new ProtocolError(messages.errors.noGatt);
+  const close = async (): Promise<void> => {
+    device.removeEventListener("gattserverdisconnected", onDisconnect);
+    gatt.disconnect();
+  };
+  try {
+    const server = await gatt.connect();
+    const remote = await server.getPrimaryService(service);
+    const command = await remote.getCharacteristic(uuid("2"));
+    const data = await remote.getCharacteristic(uuid("3"));
+    const status = await remote.getCharacteristic(uuid("4"));
+    device.addEventListener("gattserverdisconnected", onDisconnect, { once: true });
+    return {
+      name: device.name, close,
+      readStatus: () => status.readValue(),
+      writeCommand: value => command.writeValueWithResponse(value),
+      writePacket: packet => data.writeValueWithoutResponse(packet),
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+export async function connect(kind: ConnectionKind, onDisconnect: () => void) {
+  const lost = () => {
+    if (connection?.lost !== lost) return;
+    connection = undefined;
+    onDisconnect();
+  };
+  const link = await (kind === "usb" ? connectUsb(lost) : connectBluetooth(lost));
+  const active = { link, lost, kind };
+  connection = active;
+  try {
+    const status = await readAudio();
+    if ((status.mtu === 0) !== (kind === "usb")) throw new ProtocolError(messages.errors.protocolVersion);
+    return { name: link.name, sampleRate: status.sampleRate };
+  } catch (error) {
+    if (connection === active) {
+      connection = undefined;
+      await link.close();
+    }
+    throw error;
+  }
 }
 
 export function readAudio(): Promise<AudioStatus> {
-  return operation(async () => {
-    if (statusCharacteristic === undefined) throw new ProtocolError("请先连接 BLE 设备。");
-    return decodeStatus(await statusCharacteristic.readValue());
-  });
+  return operation(async link => decodeStatus(await link.readStatus()));
 }
 
 export async function control(action: "begin" | "play" | "stop" | "pause" | "resume" | "prefill", number: number): Promise<AudioStatus> {
   const value = new DataView(new ArrayBuffer(5));
   value.setUint8(0, { begin: 1, play: 2, stop: 3, pause: 4, resume: 5, prefill: 6 }[action]);
   value.setUint32(1, number, true);
-  await operation(async () => {
-    if (controlCharacteristic === undefined) throw new ProtocolError("请先连接 BLE 设备。");
-    await controlCharacteristic.writeValueWithResponse(value);
+  return operation(async link => {
+    await link.writeCommand(value);
+    const status = decodeStatus(await link.readStatus());
+    if (status.result === 2) throw new ProtocolError(messages.errors.commandConflict);
+    if (status.result !== 0) throw new ProtocolError(messages.errors.commandRejected);
+    return status;
   });
-  return readAudio();
 }
 
 export function sendPacket(packet: Uint8Array<ArrayBuffer>): Promise<void> {
-  return operation(async () => {
-    if (dataCharacteristic === undefined) throw new ProtocolError("请先连接 BLE 设备。");
-    await dataCharacteristic.writeValueWithoutResponse(packet);
-  });
+  return operation(link => link.writePacket(packet));
 }

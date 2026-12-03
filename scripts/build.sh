@@ -17,4 +17,12 @@ exec docker run --rm \
     -u "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -e IDF_TARGET=esp32s3 \
-    espressif/idf:v5.5.1 idf.py -D SDKCONFIG=/project/build/sdkconfig.ble "$@"
+    espressif/idf:v5.5.1 sh -c '
+        set -eu
+        idf.py -D SDKCONFIG=/project/build/sdkconfig.ble "$@"
+        for action do
+            case "$action" in
+                build|all) exec python3 scripts/package-firmware.py ;;
+            esac
+        done
+    ' micbridge-build "$@"

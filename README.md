@@ -8,8 +8,7 @@ device's USB serial number, in uppercase hexadecimal.
 
 - 16 MB Quad SPI Flash, 8 MB Octal PSRAM.
 - UART0 console at 115200 baud through the COM Type-C port.
-- USB Audio Class 2 microphone: 16 kHz, mono, PCM16 on the native USB port.
-- A localhost browser page converts audio to 16 kHz mono and streams PCM over BLE.
+- USB Audio Class 2 microphone and mono PCM16 transfer at 16 kHz in Bluetooth mode and 48 kHz in USB mode.
 - A 4 MB PSRAM ring buffer with a selectable 3–30 second prebuffer; playback advances
   independently of whether the computer is capturing the USB microphone.
 - No router credentials, network authentication, or additional modules are needed.
@@ -22,33 +21,39 @@ Connect the native USB data port to use `BridgeMic-XXXX` on macOS.
 Playback uses a 1 ms device clock independent of USB
 capture. USB audio reaches the computer while its host polls the microphone;
 opening, stopping, or closing the recording application no longer changes the
-device playback timeline. A BLE delivery underrun pauses playback and shows a
+device playback timeline. A delivery underrun pauses playback and shows a
 warning; playback resumes automatically after the selected duration of audio load.
 
 ## Use
 
 1. Keep COM connected for power/flashing/logs; connect the native USB port to the
    computer running the recording application.
-2. Build and flash below, then run `sh scripts/serve.sh` and open
-   **http://localhost:18765** in desktop Chrome.
-3. Click **连接蓝牙设备** and select **MicBridge-XXXX** to open the playlist.
-   If the device disconnects, use the reconnect button in the banner.
+2. Build the project, run `sh scripts/serve.sh`, and open
+   **http://localhost:18765** in desktop Chrome or Edge. Flash the board
+   from **刷固件** on the home screen or use the command line below.
+3. Choose **USB 连接** if the browser and recording app are on the same computer.
+   Use a data cable on the board's **USB** port. The browser sends audio and the
+   recording app receives it through the same cable at 48 kHz. Choose **蓝牙连接** and select
+   **MicBridge-XXXX** when the browser is on a separate device. Use the device
+   button in the banner to reconnect over the selected connection.
+   When changing modes, the microphone temporarily disconnects and returns at the new rate.
 4. Add local audio files and drag the handles to reorder them. The first track
    preloads automatically. Use the settings menu to set the preload duration
    or turn on playlist looping.
 5. Select **BridgeMic-XXXX** with the matching suffix in the recording application.
 6. Click the play icon. Tracks play in order, with pause/resume controls. After a
    selected audio prebuffer (3–30 seconds), playback advances on the
-   board's 16 kHz clock whether or not the computer opens the USB microphone.
+   selected mode's sample rate whether or not the computer opens the USB microphone.
    USB audio reaches the computer while its host requests microphone packets.
    Keep the page open and the computer awake. Stop returns playback to the start of the list.
 
 The board uses a custom GATT service. Pairing through the OS Bluetooth speaker
-settings is unnecessary. The page needs Web Bluetooth and localhost/HTTPS.
+settings is unnecessary. The page requires localhost or HTTPS and either WebUSB
+or Web Bluetooth. The firmware accepts one playback session at a time.
 The USB input stays silent outside playback. Audio is stored only in the 4 MB
 PSRAM ring; files larger than the ring are supported by continuous flow control.
-16 kHz PCM16 needs 32,000 payload bytes/s. Resampling retains duration and pitch
-while removing frequencies above the 8 kHz Nyquist limit. Stereo is averaged to mono.
+Bluetooth mode needs 32,000 payload bytes/s and USB mode needs 96,000 payload
+bytes/s. The browser resamples to the mode's rate and averages stereo to mono.
 The Mac keeps its existing network; firmware does not enable Wi-Fi.
 
 ## Build with Docker
@@ -60,7 +65,15 @@ Requires a running Docker engine. The build script uses the official
 sh scripts/build.sh
 ```
 
-Firmware and flashing arguments are generated in `build/`.
+Firmware and flashing arguments are generated in `build/`. The build also
+packages the firmware for browser flashing in `web/dist/firmware.json`.
+
+## Flash in the browser
+
+Run `sh scripts/serve.sh` and open **http://localhost:18765** in desktop Chrome
+or Edge. Connect the board's COM Type-C port with a USB data cable. On the
+MicBridge home screen, click **刷固件**, then **选择串口并烧录**, and choose the
+board's serial port. Keep the cable connected until the page reports completion.
 
 ## Flash from macOS
 
@@ -146,3 +159,19 @@ session change or playback failure. Never send more than the reported free buffe
 The firmware requests 251-byte link packets, 2M PHY, and a 15 ms connection interval
 in separate steps to avoid colliding with the central's initial negotiation.
 The central ultimately selects connection parameters.
+
+## WebUSB protocol
+
+On the same composite device as the UAC2 microphone, claim the vendor-specific
+interface (class `ff`, subclass `42`, protocol `01`, hex). On that interface,
+vendor control request `0x40` (IN) reads status version 6. The status uses the
+same layout with the current microphone sample rate at offset 36, where BLE
+reports MTU. Request `0x43` (OUT, no payload) selects 48 kHz mode while idle.
+If the rate changes, reopen the device with the same serial number after it
+enumerates again. Request `0x41` (OUT) writes the same 5-byte command. Check
+the result in status after each command.
+
+Write 4096-byte frames to bulk OUT endpoint 2. Each frame begins with the session,
+PCM byte offset and PCM payload length (all little-endian u32). The payload
+follows, up to 4084 bytes, with zero padding to the end of the frame. Pace
+transfers using the reported free space and acknowledged byte offset.

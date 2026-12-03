@@ -4,10 +4,13 @@
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "usb_microphone.h"
 
 static stream_core_t stream;
+static audio_source_t owner;
+static audio_source_t selected_source;
 static SemaphoreHandle_t mutex;
-static uint8_t usb_packets[8][AUDIO_PACKET_BYTES];
+static uint8_t usb_packets[8][AUDIO_MAX_PACKET_BYTES];
 static uint8_t usb_packet_read;
 static uint8_t usb_packet_write;
 static uint8_t usb_packet_count;
@@ -29,65 +32,69 @@ esp_err_t audio_stream_init(void)
     return ESP_OK;
 }
 
-stream_result_t audio_stream_set_prefill_seconds(uint32_t seconds)
+stream_result_t audio_stream_select_source(audio_source_t source)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = stream_core_set_prefill_seconds(&stream, seconds);
+    const bool changed = source != selected_source;
+    stream_result_t result = STREAM_CONFLICT;
+    if (source == selected_source || stream.state == STREAM_IDLE ||
+        stream.state == STREAM_DONE || stream.state == STREAM_FAILED) {
+        selected_source = source;
+        result = STREAM_OK;
+    }
     xSemaphoreGive(mutex);
+    if (changed && result == STREAM_OK) usb_microphone_schedule_profile();
     return result;
 }
 
-stream_result_t audio_stream_begin(uint32_t total)
+audio_source_t audio_stream_selected_source(void)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = stream_core_begin(&stream, total);
+    const audio_source_t source = selected_source;
     xSemaphoreGive(mutex);
+    return source;
+}
+
+stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument)
+{
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    const audio_source_t previous_source = selected_source;
+    stream_result_t result = STREAM_CONFLICT;
+    if (opcode == 6) {
+        result = stream_core_set_prefill_seconds(&stream, argument);
+        if (result == STREAM_OK) selected_source = source;
+    } else if (opcode == 1) {
+        const uint32_t rate = source == AUDIO_SOURCE_USB ? AUDIO_USB_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
+        if (selected_source == source && usb_microphone_rate() == rate) {
+            result = stream_core_begin(&stream, argument, rate);
+            if (result == STREAM_OK) owner = source;
+        }
+    } else if (owner == source && argument == stream.session) {
+        switch (opcode) {
+        case 2: result = stream_core_arm(&stream); break;
+        case 3: stream_core_stop(&stream); result = STREAM_OK; break;
+        case 4: result = stream_core_pause(&stream); break;
+        case 5: result = stream_core_resume(&stream); break;
+        default: result = STREAM_INVALID; break;
+        }
+    }
+    const bool changed = previous_source != selected_source;
+    xSemaphoreGive(mutex);
+    if (changed) usb_microphone_schedule_profile();
     return result;
 }
 
-stream_result_t audio_stream_append(uint32_t session, uint32_t offset,
+stream_result_t audio_stream_append(audio_source_t source, uint32_t session, uint32_t offset,
                                     const uint8_t *data, size_t size)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = session == stream.session ?
+    const stream_result_t result = owner == source && session == stream.session ?
         stream_core_append(&stream, data, size, offset) : STREAM_CONFLICT;
-    xSemaphoreGive(mutex);
-    return result;
-}
-
-stream_result_t audio_stream_arm(uint32_t session)
-{
-    xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = session == stream.session ?
-        stream_core_arm(&stream) : STREAM_CONFLICT;
-    xSemaphoreGive(mutex);
-    return result;
-}
-
-stream_result_t audio_stream_pause(uint32_t session)
-{
-    xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = session == stream.session ?
-        stream_core_pause(&stream) : STREAM_CONFLICT;
-    xSemaphoreGive(mutex);
-    return result;
-}
-
-stream_result_t audio_stream_resume(uint32_t session)
-{
-    xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = session == stream.session ?
-        stream_core_resume(&stream) : STREAM_CONFLICT;
-    xSemaphoreGive(mutex);
-    return result;
-}
-
-stream_result_t audio_stream_stop(uint32_t session)
-{
-    xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = session == stream.session ? STREAM_OK : STREAM_CONFLICT;
-    if (result == STREAM_OK) {
-        stream_core_stop(&stream);
+    if (result != STREAM_OK && owner == source && session == stream.session &&
+        (stream.state == STREAM_BUFFERING || stream.state == STREAM_ARMED ||
+         stream.state == STREAM_PLAYING || stream.state == STREAM_PAUSED)) {
+        stream.state = STREAM_FAILED;
+        stream.error = "Audio packet rejected";
     }
     xSemaphoreGive(mutex);
     return result;
@@ -115,9 +122,9 @@ void audio_stream_usb(bool active)
 
 void audio_stream_clock(void)
 {
-    uint8_t packet[AUDIO_PACKET_BYTES];
+    uint8_t packet[AUDIO_MAX_PACKET_BYTES] = {0};
     xSemaphoreTake(mutex, portMAX_DELAY);
-    stream_core_render(&stream, packet, sizeof(packet));
+    stream_core_render(&stream, packet, stream.sample_rate * 2u / 1000u);
     if (stream.usb_active) {
         portENTER_CRITICAL(&usb_queue_mux);
         if (usb_packet_count == 8) {
@@ -136,7 +143,7 @@ void audio_stream_usb_read(uint8_t *output, size_t size)
 {
     memset(output, 0, size);
     portENTER_CRITICAL(&usb_queue_mux);
-    if (usb_packet_count > 0 && size == AUDIO_PACKET_BYTES) {
+    if (usb_packet_count > 0) {
         memcpy(output, usb_packets[usb_packet_read], size);
         usb_packet_read = (usb_packet_read + 1) % 8;
         usb_packet_count--;
@@ -144,13 +151,9 @@ void audio_stream_usb_read(uint8_t *output, size_t size)
     portEXIT_CRITICAL(&usb_queue_mux);
 }
 
-void audio_stream_fail(const char *error)
+void audio_stream_release(audio_source_t source)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    if (stream.state == STREAM_BUFFERING || stream.state == STREAM_ARMED ||
-        stream.state == STREAM_PLAYING || stream.state == STREAM_PAUSED) {
-        stream.state = STREAM_FAILED;
-        stream.error = error;
-    }
+    if (owner == source) stream_core_stop(&stream);
     xSemaphoreGive(mutex);
 }

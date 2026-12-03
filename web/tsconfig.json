@@ -11,7 +11,7 @@
     "verbatimModuleSyntax": true,
     "noFallthroughCasesInSwitch": true,
     "noEmit": true,
-    "types": ["bun", "web-bluetooth"]
+    "types": ["bun", "web-bluetooth", "w3c-web-usb"]
   },
   "include": ["src"]
 }
