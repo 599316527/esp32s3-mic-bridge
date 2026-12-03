@@ -9,8 +9,9 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  IconBluetooth, IconBluetoothOff, IconBroadcast, IconChevronDown, IconCircleArrowUp, IconGripVertical, IconInfoCircle, IconLoader2, IconPlayerPauseFilled,
-  IconPlayerStopFilled, IconPlugOff, IconPlus, IconSettings, IconTrash, IconUsb,
+  IconBluetooth, IconBluetoothOff, IconBrandGithub, IconBroadcast, IconChevronDown, IconCircleArrowUp,
+  IconGhost2, IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled, IconPlugOff,
+  IconPlus, IconSettings, IconTrash, IconUsb,
 } from "@tabler/icons-react";
 import { Dialog } from "radix-ui";
 import { Button } from "./components/ui/button";
@@ -167,10 +168,16 @@ function App() {
     const connectionError = state.connectionKind === connectionTab ? state.error : "";
     return (
       <main className="connect-screen">
+        <Button asChild variant="ghost" className="min-h-11 justify-self-end">
+          <a href="https://github.com/599316527/esp32s3-mic-bridge/releases">
+            <IconBrandGithub aria-hidden="true" />
+            CLI
+          </a>
+        </Button>
         <div className="connect-content">
           <Brand />
           <p className="connection-intro">
-            {messages.connectionIntro}{" "}
+            {messages.connectionIntro}{"\u00a0"}
             <Dialog.Root>
               <Dialog.Trigger asChild>
                 <Button
@@ -181,7 +188,7 @@ function App() {
                   aria-label={messages.whyMicBridge}
                   title={messages.whyMicBridge}
                 >
-                  <IconInfoCircle aria-hidden="true" />
+                  <IconGhost2 className="size-4" aria-hidden="true" />
                 </Button>
               </Dialog.Trigger>
               <Dialog.Portal>

@@ -76,7 +76,7 @@ button:not(:disabled) { cursor: pointer; }
 .connect-screen {
   min-block-size: 100dvh;
   display: grid;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: auto 1fr auto;
   justify-items: center;
   gap: 24px;
   padding: var(--gutter);
@@ -116,7 +116,7 @@ button:not(:disabled) { cursor: pointer; }
 .connect-screen .brand img { width: 52px; height: 52px; }
 
 .connection-intro {
-  max-inline-size: 480px;
+  max-inline-size: 100%;
   margin: 0;
   color: var(--muted-ink);
   font-size: 16px;
@@ -125,9 +125,9 @@ button:not(:disabled) { cursor: pointer; }
 }
 
 .connection-info-trigger {
-  vertical-align: -6px;
+  vertical-align: baseline;
   margin-inline-start: 2px;
-  color: var(--smoke-blue);
+  color: var(--focus);
 }
 
 .connection-info-dialog {
