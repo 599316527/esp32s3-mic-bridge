@@ -1,4 +1,4 @@
-# MicBridge · ESP32-S3 USB 音频设备
+# MicBridge · ESP32-S3 USB Audio Device
 
 Current firmware for the YD-ESP32-S3:
 
@@ -30,10 +30,10 @@ warning; playback resumes automatically after the selected duration of audio loa
    computer running the recording application.
 2. Build the project, run `sh scripts/serve.sh`, and open
    **http://localhost:18765** in desktop Chrome or Edge. Flash the board
-   from **刷固件** on the home screen or use the command line below.
-3. Choose **USB 连接** if the browser and recording app are on the same computer.
+   from **Flash firmware** on the home screen or use the command line below.
+3. Choose **Connect via USB** if the browser and recording app are on the same computer.
    Use a data cable on the board's **USB** port. The browser sends audio and the
-   recording app receives it through the same cable at 48 kHz. Choose **蓝牙连接** and select
+   recording app receives it through the same cable at 48 kHz. Choose **Connect via Bluetooth** and select
    **MicBridge-XXXX** when the browser is on a separate device. Use the device
    button in the banner to reconnect over the selected connection.
    When changing modes, the microphone temporarily disconnects and returns at the new rate.
@@ -74,7 +74,7 @@ on the page and checked during connection.
 
 Run `sh scripts/serve.sh` and open **http://localhost:18765** in desktop Chrome
 or Edge. Connect the board's COM Type-C port with a USB data cable. On the
-MicBridge home screen, click **刷固件**, then **选择串口并烧录**, and choose the
+MicBridge home screen, click **Flash firmware**, then **Select port and flash**, and choose the
 board's serial port. Keep the cable connected until the page reports completion.
 
 ## Flash from macOS

@@ -1,4 +1,4 @@
-# MicBridge · 音频控制台
+# MicBridge · Audio Control Console
 
 This control page sends audio to the ESP32-S3 over Bluetooth or USB and monitors
 the board's USB microphone output. It uses local assets and system fonts so it
