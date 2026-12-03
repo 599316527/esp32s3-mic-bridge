@@ -1,6 +1,6 @@
 # MicBridge · ESP32-S3 USB Audio Device
 
-Current firmware for the YD-ESP32-S3:
+Current firmware for the [YD-ESP32-S3](https://github.com/vcc-gnd/YD-ESP32-S3/tree/main):
 
 The product name is MicBridge. Bluetooth uses `MicBridge-XXXX` and USB
 audio uses `BridgeMic-XXXX`. Both names end in the last four characters of the
