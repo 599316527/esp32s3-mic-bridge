@@ -1,0 +1,54 @@
+---
+name: micbridge-cli
+description: 介绍已下载的 micbridge 命令行工具的用法。适用于在 macOS 或 Windows 上通过 USB 或蓝牙发现和连接 MicBridge 设备、向设备推送音频、控制推流或排查相关问题。
+---
+
+# MicBridge CLI 使用说明
+
+MicBridge 将电脑上的音频送到开发板，再从开发板的原生 USB 口以麦克风信号输出。在录音应用中选择 `BridgeMic-XXXX`，其中 `XXXX` 是开发板序列号后四位。
+
+## 运行已下载的 CLI
+
+在终端中进入二进制所在目录。如果下载的是压缩包，先解压。
+
+- macOS 用 `./micbridge --help`。若终端提示文件没有执行权限，先运行 `chmod +x ./micbridge`。
+- Windows 用 PowerShell 运行 `.\micbridge.exe --help`。
+
+下文以 `micbridge` 表示可执行文件，可按系统替换为 `./micbridge` 或 `.\micbridge.exe`。
+
+## 选择链路和设备
+
+| 链路 | 接线和用途 | 文件采样率 | `DEVICE ID` |
+| --- | --- | --- | --- |
+| `usb` | 推流和录音在同一台电脑。把开发板标有 USB 的 Type-C 口接到电脑 | 48 kHz | 完整 USB 序列号 |
+| `bt` | 电脑通过 BLE 推流。把开发板标有 USB 的 Type-C 口接到录音设备 | 16 kHz | macOS 上是 UUID，Windows 上是蓝牙地址 |
+
+先运行 `micbridge devices usb` 或 `micbridge devices bt`，从对应结果的 `DEVICE ID` 列取值。`micbridge devices` 扫描两种链路。
+
+- `micbridge pair usb DEVICE_ID` 验证目标并保存该链路的默认设备，之后可用 `micbridge connect usb` 连接。
+- `micbridge connect usb DEVICE_ID` 可直接连接指定设备。连接蓝牙时，把上述命令里的 `usb` 换成 `bt`。
+- CLI 在后台保留一条活动连接。切换链路或设备前运行 `micbridge disconnect`。`micbridge -s DEVICE_ID status` 要求当前连接匹配给出的 ID。
+
+## 推流和控制
+
+输入格式为单声道 PCM16 WAV。已有符合格式的文件可直接推流。需要转换时，可用 FFmpeg 输出新文件：
+
+```sh
+ffmpeg -i "input.mp3" -ac 1 -ar 48000 -c:a pcm_s16le "audio-48k.wav"
+ffmpeg -i "input.mp3" -ac 1 -ar 16000 -c:a pcm_s16le "audio-16k.wav"
+```
+
+连接 USB 后运行 `micbridge stream "audio-48k.wav" --preload 3`。通过 BLE 连接时使用 `audio-16k.wav`。`push` 是 `stream` 的别名。预加载默认 3 秒，可设 3–30 秒。推流命令持续到设备处理结束，可在另一个终端执行：
+
+| 命令 | 作用 |
+| --- | --- |
+| `micbridge status` | 查看连接设备、固件版本、当前状态、采样率、已输出字节数和欠载次数 |
+| `micbridge pause` / `micbridge resume` | 暂停或继续当前推流 |
+| `micbridge stop` | 结束当前推流并保留连接 |
+| `micbridge disconnect` | 释放设备连接 |
+
+## 常见问题
+
+- USB 列表为空时，检查数据线是否接到开发板标有 USB 的 Type-C 口。COM 口用于串口烧录和日志。
+- 连接被占用时，按实际情况释放浏览器里的设备连接，或用 `micbridge disconnect` 释放 CLI 的活动连接后重试。macOS 蓝牙扫描被拒绝时，检查终端的蓝牙权限。
+- `USB capture false` 表示录音端当前未采集。用 `status` 中的状态和已输出字节数判断推流进度，录音端则在应用中选择 `BridgeMic-XXXX`。

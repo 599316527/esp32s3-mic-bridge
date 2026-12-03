@@ -1,0 +1,112 @@
+package main
+
+/*
+#cgo LDFLAGS: -framework IOKit -framework CoreFoundation
+#cgo LDFLAGS: -Wl,-sectcreate,__TEXT,__info_plist,${SRCDIR}/Info.plist
+#include "usb_darwin.h"
+*/
+import "C"
+
+import (
+	"errors"
+	"fmt"
+	"time"
+	"unsafe"
+)
+
+type usbDevice struct {
+	target
+	registryID C.uint64_t
+}
+
+type usbLink struct{ handle C.bridge_usb_link }
+
+type usbError C.IOReturn
+
+func (e usbError) Error() string {
+	if C.IOReturn(e) == C.kIOReturnExclusiveAccess {
+		return "USB interface is in use. Disconnect it in the browser or another application and retry"
+	}
+	return fmt.Sprintf("macOS USB error 0x%08x", uint32(e))
+}
+
+func listUSB() ([]usbDevice, error) {
+	var iterator C.io_iterator_t
+	if code := C.bridge_usb_list(&iterator); code != 0 {
+		return nil, fmt.Errorf("list USB devices: %w", usbError(code))
+	}
+	defer C.IOObjectRelease(iterator)
+	var devices []usbDevice
+	var entry C.bridge_usb_device
+	for C.bridge_usb_next(iterator, &entry) != 0 {
+		devices = append(devices, usbDevice{
+			target:     target{Transport: usb, ID: C.GoString(&entry.serial[0]), Name: C.GoString(&entry.name[0])},
+			registryID: entry.registry_id,
+		})
+	}
+	return devices, nil
+}
+
+func openUSB(id string) (usbSession, error) {
+	devices, err := listUSB()
+	if err != nil {
+		return nil, err
+	}
+	for _, device := range devices {
+		if device.ID == id {
+			link := new(usbLink)
+			if code := C.bridge_usb_open(device.registryID, &link.handle); code != 0 {
+				return nil, fmt.Errorf("claim MicBridge USB interface: %w", usbError(code))
+			}
+			return link, nil
+		}
+	}
+	return nil, fmt.Errorf("USB device %s: %w", id, errDeviceMissing)
+}
+
+func (l *usbLink) selectMode() error {
+	_, err := l.control(0x41, 0x43, nil)
+	return err
+}
+
+func (l *usbLink) control(kind, request byte, data []byte) (int, error) {
+	var actual C.UInt32
+	for attempt := 0; ; attempt++ {
+		code := C.bridge_usb_control(&l.handle, C.UInt8(kind), C.UInt8(request),
+			unsafe.Pointer(unsafe.SliceData(data)), C.UInt16(len(data)), &actual)
+		if code == 0 {
+			return int(actual), nil
+		}
+		if kind != 0xc1 || code != C.kIOReturnAborted || attempt == 3 {
+			return 0, usbError(code)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (l *usbLink) status(buf []byte) (int, error) { return l.control(0xc1, 0x40, buf) }
+
+func (l *usbLink) version(buf []byte) (int, error) {
+	n, err := l.control(0xc1, 0x44, buf)
+	if errors.Is(err, usbError(C.kIOUSBPipeStalled)) {
+		return 0, nil
+	}
+	return n, err
+}
+
+func (l *usbLink) command(data []byte) error {
+	n, err := l.control(0x41, 0x41, data)
+	if err == nil && n != len(data) {
+		return fmt.Errorf("short USB command: %d of %d bytes", n, len(data))
+	}
+	return err
+}
+
+func (l *usbLink) write(data []byte) error {
+	if code := C.bridge_usb_write(&l.handle, unsafe.Pointer(unsafe.SliceData(data)), C.UInt32(len(data))); code != 0 {
+		return usbError(code)
+	}
+	return nil
+}
+
+func (l *usbLink) close() { C.bridge_usb_close(&l.handle) }

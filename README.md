@@ -56,6 +56,53 @@ Bluetooth mode needs 32,000 payload bytes/s and USB mode needs 96,000 payload
 bytes/s. The browser resamples to the mode's rate and averages stereo to mono.
 The Mac keeps its existing network; firmware does not enable Wi-Fi.
 
+## CLI for macOS and Windows
+
+Build the single `micbridge` executable with Go and the Xcode command line
+tools. It uses the built-in macOS USB and Bluetooth frameworks at runtime.
+
+```sh
+sh scripts/build-cli.sh
+./build/micbridge devices usb
+./build/micbridge pair usb <usb-serial>
+./build/micbridge connect usb
+./build/micbridge status
+./build/micbridge stream ./audio-48k.wav
+./build/micbridge disconnect
+```
+
+Build the Windows x64 executable with `sh scripts/build-cli.sh windows`.
+Copy `build/micbridge.exe` to Windows and run it from PowerShell:
+
+```powershell
+.\micbridge.exe devices usb
+.\micbridge.exe pair usb <usb-serial>
+.\micbridge.exe connect usb
+.\micbridge.exe status
+.\micbridge.exe stream .\audio-48k.wav
+.\micbridge.exe disconnect
+```
+
+Use the board's USB Type-C port for data. Windows uses the firmware's
+WinUSB interface for USB and the system Bluetooth LE adapter for Bluetooth.
+
+For Bluetooth LE, run `micbridge devices bt`, then `micbridge pair bt
+<device-id>` and `micbridge connect bt`. Use the ID from the scan output:
+a Bluetooth UUID on macOS or a Bluetooth address on Windows.
+`pair` saves a default device for that transport. You can
+also connect directly with `micbridge connect <bt|usb> <device-id>`.
+Allow your terminal to use Bluetooth in macOS privacy settings if prompted.
+
+The CLI holds one connection in a background process until you run
+`micbridge disconnect`. Use `micbridge -s <device-id> status` to require a
+specific active device. With USB, release the device in the browser first so
+the CLI can claim the data interface.
+
+`stream` (alias `push`) accepts mono PCM16 WAV at 48 kHz over USB or 16 kHz
+over Bluetooth. It starts audio output after preloading and runs until the
+device finishes. Use `--preload 3` to set the preload duration (3–30 seconds).
+Run `pause`, `resume`, `stop`, or `status` from another shell during a stream.
+
 ## Build with Docker
 
 Requires a running Docker engine. The build script uses the official
