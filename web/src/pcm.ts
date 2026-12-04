@@ -1,9 +1,10 @@
 import { messages } from "./i18n";
+import { LocalizedError } from "./ui-error";
 
 export const SAMPLE_RATE = 16000;
 const WAVEFORM_PEAK_COUNT = 512;
 
-export class AudioFileError extends Error {
+export class AudioFileError extends LocalizedError {
   constructor(readonly reason: "empty" | "too-long" | "channels", message: string) {
     super(message);
     this.name = "AudioFileError";
@@ -62,7 +63,12 @@ export function waveformPeaks(samples: ArrayBuffer): Uint8Array {
 
 export async function decodeFile(file: File, sampleRate: number): Promise<ArrayBuffer> {
   const context = new OfflineAudioContext(1, 1, sampleRate);
-  const audio = await context.decodeAudioData(await file.arrayBuffer());
+  let audio: AudioBuffer;
+  try {
+    audio = await context.decodeAudioData(await file.arrayBuffer());
+  } catch (error) {
+    throw new LocalizedError(messages.errors.audioDecodeFailed, { cause: error });
+  }
   const channels = Array.from({ length: audio.numberOfChannels }, (_, index) => audio.getChannelData(index));
   return encodeMono(channels);
 }

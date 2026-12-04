@@ -25,21 +25,28 @@ export function FirmwareButton({ disabled, version }: {
     pending.current = true;
     setState({ phase: "selecting" });
     let port: SerialPort | undefined;
+    let firmware: typeof import("./firmware") | undefined;
     const preventClose = (event: BeforeUnloadEvent) => event.preventDefault();
     try {
       port = await serial.requestPort();
       window.addEventListener("beforeunload", preventClose);
       setState({ phase: "preparing" });
       const moduleUrl = new URL("./firmware.js", import.meta.url);
-      const { flashFirmware }: typeof import("./firmware") = await import(moduleUrl.href);
-      await flashFirmware(port, version, setState);
+      const module: typeof import("./firmware") = await import(moduleUrl.href);
+      firmware = module;
+      await module.flashFirmware(port, version, setState);
       setState({ phase: "success" });
     } catch (error) {
       if (!port && error instanceof DOMException && error.name === "NotFoundError") {
         setState({ phase: "idle" });
+      } else if (firmware && error instanceof firmware.FirmwareError) {
+        if (error.cause !== undefined) console.warn(error);
+        setState({ phase: "error", message: error.message });
       } else {
-        const detail = error instanceof Error ? error.message : String(error);
-        setState({ phase: "error", message: detail });
+        console.warn(error);
+        const message = !port ? messages.flash.portSelectionFailed :
+          !firmware ? messages.flash.moduleLoadFailed : messages.flash.writeFailed;
+        setState({ phase: "error", message });
       }
     } finally {
       window.removeEventListener("beforeunload", preventClose);

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { decodeFirmwareVersion } from "./firmware-version";
 import { messages } from "./i18n";
 import { SAMPLE_RATE } from "./pcm";
+import { LocalizedError } from "./ui-error";
 import { connectUsb } from "./usb";
 
 const service = "83b90001-0c40-4b33-ae46-8a7b612bed12";
@@ -27,8 +28,8 @@ const audioSchema = z.object({
 }).readonly();
 export type AudioStatus = z.infer<typeof audioSchema>;
 
-export class ProtocolError extends Error {
-  constructor(message: string) { super(message); this.name = "ProtocolError"; }
+export class ProtocolError extends LocalizedError {
+  constructor(message: string, options?: ErrorOptions) { super(message, options); this.name = "ProtocolError"; }
 }
 
 export function decodeStatus(view: DataView): AudioStatus {
@@ -38,7 +39,7 @@ export function decodeStatus(view: DataView): AudioStatus {
   }
   const error = view.getUint8(38);
   const linkParameter = view.getUint16(36, true);
-  return audioSchema.parse({
+  const result = audioSchema.safeParse({
     state: states[view.getUint8(1)], usb_active: view.getUint8(2) === 1,
     result: view.getUint8(3), session: view.getUint32(4, true),
     total: view.getUint32(8, true), received: view.getUint32(12, true),
@@ -49,10 +50,13 @@ export function decodeStatus(view: DataView): AudioStatus {
     link_ready: view.getUint8(39) === 1,
     error: error === 1 ? messages.errors.underrun : error === 2 ? messages.errors.packetInvalid : "",
   });
+  if (!result.success) throw new ProtocolError(messages.errors.protocolVersion, { cause: result.error });
+  return result.data;
 }
 
 export type ConnectionKind = "bluetooth" | "usb";
 type AudioLink = {
+  readonly deviceId: string | undefined;
   readonly name: string | undefined;
   readonly firmwareVersion: string | undefined;
   readonly close: () => Promise<void>;
@@ -62,32 +66,51 @@ type AudioLink = {
 };
 
 let bluetoothDevice: BluetoothDevice | undefined;
-let connection: { readonly link: AudioLink; readonly lost: () => void; readonly kind: ConnectionKind } | undefined;
+let connection: {
+  readonly link: AudioLink;
+  readonly lost: (reason?: ProtocolError) => void;
+  readonly kind: ConnectionKind;
+  readonly abort: AbortController;
+} | undefined;
 let queue: Promise<void> = Promise.resolve();
 
 function operation<T>(work: (link: AudioLink) => Promise<T>): Promise<T> {
   const active = connection;
   const task = queue.then(async () => {
     if (!active || connection !== active) throw new ProtocolError(messages.errors.notConnected);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const { signal } = active.abort;
+    const timer = setTimeout(() => {
+      if (connection !== active) return;
+      active.lost(new ProtocolError(active.kind === "usb" ? messages.errors.usbTimeout : messages.errors.bluetoothTimeout));
+      void active.link.close().catch(error => console.warn(error));
+    }, 15000);
+    const listener = new AbortController();
     try {
-      return await Promise.race([work(active.link), new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          if (connection === active) {
-            active.lost();
-            void active.link.close().catch(error => console.warn(error));
-          }
-          reject(new ProtocolError(active.kind === "usb" ? messages.errors.usbTimeout : messages.errors.bluetoothTimeout));
-        }, 15000);
-      })]);
-    } finally { clearTimeout(timer); }
+      const disconnected = new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { signal: listener.signal });
+      });
+      return await Promise.race([disconnected, work(active.link)]);
+    } catch (error) {
+      if (connection === active && error instanceof DOMException &&
+          (error.name === "NetworkError" || error.name === "NotFoundError")) {
+        console.warn(error);
+        active.lost(new ProtocolError(active.kind === "usb" ? messages.errors.usbTransferFailed : messages.errors.bluetoothTransferFailed));
+        void active.link.close().catch(closeError => console.warn(closeError));
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      listener.abort();
+    }
   });
   queue = task.then(() => undefined, () => undefined);
   return task;
 }
 
-async function connectBluetooth(onDisconnect: () => void, verifyFirmware: (version: string | undefined) => void): Promise<AudioLink> {
+async function connectBluetooth(onDisconnect: () => void, verifyFirmware: (version: string | undefined) => void,
+  rememberedOnly: boolean): Promise<AudioLink> {
   if (!("bluetooth" in navigator)) throw new ProtocolError(messages.errors.bluetoothUnavailable);
+  if (rememberedOnly && !bluetoothDevice) throw new ProtocolError(messages.errors.notConnected);
   let device: BluetoothDevice;
   try {
     device = bluetoothDevice ?? await navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] });
@@ -119,7 +142,7 @@ async function connectBluetooth(onDisconnect: () => void, verifyFirmware: (versi
     const status = await remote.getCharacteristic(uuid("4"));
     device.addEventListener("gattserverdisconnected", onDisconnect, { once: true });
     return {
-      name: device.name, firmwareVersion, close,
+      deviceId: device.id, name: device.name, firmwareVersion, close,
       readStatus: () => status.readValue(),
       writeCommand: value => command.writeValueWithResponse(value),
       writePacket: packet => data.writeValueWithoutResponse(packet),
@@ -130,24 +153,28 @@ async function connectBluetooth(onDisconnect: () => void, verifyFirmware: (versi
   }
 }
 
-export async function connect(kind: ConnectionKind, onDisconnect: () => void, bundledVersion: string) {
-  const lost = () => {
+export async function connect(kind: ConnectionKind, onDisconnect: (reason?: string) => void, bundledVersion: string,
+  rememberedOnly = false) {
+  const lost = (reason?: ProtocolError) => {
     if (connection?.lost !== lost) return;
+    const { abort } = connection;
     connection = undefined;
-    onDisconnect();
+    abort.abort(reason ?? new ProtocolError(messages.errors.notConnected));
+    onDisconnect(reason?.message);
   };
   const verifyFirmware = (version: string | undefined): void => {
     if (version && version.split(".")[0] !== bundledVersion.split(".")[0]) {
       throw new ProtocolError(messages.errors.firmwareIncompatible(version, bundledVersion));
     }
   };
-  const link = await (kind === "usb" ? connectUsb(lost, verifyFirmware) : connectBluetooth(lost, verifyFirmware));
-  const active = { link, lost, kind };
+  const open = kind === "usb" ? connectUsb : connectBluetooth;
+  const link = await open(() => lost(), verifyFirmware, rememberedOnly);
+  const active = { link, lost, kind, abort: new AbortController() };
   connection = active;
   try {
     const status = await readAudio();
     if ((status.mtu === 0) !== (kind === "usb")) throw new ProtocolError(messages.errors.protocolVersion);
-    return { name: link.name, sampleRate: status.sampleRate, firmwareVersion: link.firmwareVersion };
+    return { deviceId: link.deviceId, name: link.name, sampleRate: status.sampleRate, firmwareVersion: link.firmwareVersion };
   } catch (error) {
     if (connection === active) {
       connection = undefined;

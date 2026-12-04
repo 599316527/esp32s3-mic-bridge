@@ -17,7 +17,7 @@ const firmwareSchema = z.object({
   })).length(3),
 });
 
-class FirmwareError extends Error {}
+export class FirmwareError extends Error {}
 
 async function restartBoard(transport: Transport): Promise<void> {
   await transport.setSignals(false, true);
@@ -38,7 +38,9 @@ export async function flashFirmware(port: SerialPort, expectedVersion: string, u
     manifest = await response.json();
   } catch (error) {
     if (signal.aborted) throw new FirmwareError(messages.flash.downloadTimedOut, { cause: error });
-    throw error;
+    if (error instanceof FirmwareError) throw error;
+    const message = error instanceof SyntaxError ? messages.flash.invalid : messages.flash.unavailable;
+    throw new FirmwareError(message, { cause: error });
   }
   const parsed = firmwareSchema.safeParse(manifest);
   if (!parsed.success) throw new FirmwareError(messages.flash.invalid);
@@ -60,8 +62,7 @@ export async function flashFirmware(port: SerialPort, expectedVersion: string, u
       await loader.main(nativeSerial ? "no_reset" : "default_reset");
     } catch (error) {
       const hint = nativeSerial ? messages.flash.nativeConnectFailed : messages.flash.connectFailed;
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new FirmwareError(`${hint} (${detail})`, { cause: error });
+      throw new FirmwareError(hint, { cause: error });
     }
     const isTarget = !loader.secureDownloadMode && loader.chip.CHIP_NAME === "ESP32-S3" &&
       (await loader.detectFlashSize()) === firmware.flash_size &&

@@ -11,24 +11,24 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   IconBluetooth, IconBluetoothOff, IconBrandGithub, IconBroadcast, IconChevronDown, IconCircleArrowUp,
   IconGhost2, IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled, IconPlugOff,
-  IconPlus, IconSettings, IconTrash, IconUsb,
+  IconPlus, IconTrash, IconUsb,
 } from "@tabler/icons-react";
 import { Dialog } from "radix-ui";
 import { Button } from "./components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
-import { Input } from "./components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
-import { Switch } from "./components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { FirmwareButton } from "./firmware-dialog";
 import { readBundledFirmwareVersion } from "./firmware-version";
 import { language, messages } from "./i18n";
 import { player } from "./player";
 import type { Track } from "./player";
+import { SettingsButton } from "./settings-button";
 import { Waveform } from "./waveform";
 
 type PlayerState = ReturnType<typeof player.snapshot>;
 const detectTrack: CollisionDetection = args => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args);
+const storageUnits = [[1e9, "GB"], [1e6, "MB"], [1e3, "KB"]] as const;
+const storageNumber = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
 
 function Brand() {
   return (
@@ -39,48 +39,14 @@ function Brand() {
   );
 }
 
-function SettingsButton({ state }: { state: PlayerState }) {
-  const [value, setValue] = useState(String(state.preload));
-  const input = useRef<HTMLInputElement>(null);
-  const locked = state.phase === "playing" || state.phase === "paused" ||
-    state.phase === "preloading" || state.controlling;
-  const commit = () => {
-    const field = input.current;
-    if (field?.validity.valid) player.setPreload(field.valueAsNumber);
-    setValue(String(player.snapshot().preload));
-  };
-  return (
-    <Popover onOpenChange={open => { if (open) setValue(String(state.preload)); else commit(); }}>
-      <PopoverTrigger asChild>
-        <Button type="button" size="icon" variant="ghost" aria-label={messages.settings} title={messages.settings}>
-          <IconSettings aria-hidden="true" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" aria-label={messages.playbackSettings} className="w-60 border-border">
-        <form onSubmit={event => { event.preventDefault(); commit(); }}>
-          <label className="mb-2 block text-sm font-medium" htmlFor="preload">{messages.preloadDuration}</label>
-          <div className="flex items-center gap-2">
-            <Input
-              ref={input} id="preload" type="number" min={3} max={30} step={1} required
-              disabled={locked} value={value}
-              onChange={event => setValue(event.currentTarget.value)}
-              onBlur={commit}
-            />
-            <span className="text-sm text-muted-foreground">{messages.seconds}</span>
-          </div>
-        </form>
-        <div className="mt-4 flex items-center justify-between border-t border-border pt-3">
-          <label className="text-sm font-medium" htmlFor="loop-playback">{messages.loop}</label>
-          <Switch id="loop-playback" checked={state.loop} onCheckedChange={player.setLoop} />
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 function formatDuration(duration: number): string {
   const seconds = Math.floor(duration);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function formatStorage(bytes: number): string {
+  const [scale, unit] = storageUnits.find(([threshold]) => bytes >= threshold) ?? [1, "B"];
+  return `${storageNumber.format(bytes / scale)} ${unit}`;
 }
 
 function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
@@ -293,7 +259,7 @@ function App() {
             {state.tracks.length > 0 && (
               <div className="banner-add" role="group" aria-label={messages.playlistActions}>
                 <Button
-                  type="button" variant="outline" className="banner-add-main rounded-r-none"
+                  type="button" size="sm" variant="outline" className="banner-add-main rounded-r-none"
                   aria-label={messages.addAudio} title={messages.addAudio} disabled={state.controlling} onClick={add}
                 >
                   <IconPlus aria-hidden="true" /><span>{messages.addAudio}</span>
@@ -301,15 +267,23 @@ function App() {
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
-                      type="button" size="icon" variant="outline" className="rounded-l-none border-l-0"
+                      type="button" size="icon-sm" variant="outline"
+                      className="w-7 rounded-l-none border-l-0 data-[state=open]:bg-accent"
                       aria-label={messages.morePlaylistActions} title={messages.morePlaylistActions} disabled={state.controlling}
                     >
                       <IconChevronDown aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="border-border">
+                  <DropdownMenuContent
+                    side="bottom" align="end" sideOffset={6} collisionPadding={12}
+                    aria-describedby="playlist-storage-usage" className="border-border"
+                  >
                     <DropdownMenuItem variant="destructive" onSelect={() => void player.removeTracks()}>
                       <IconTrash aria-hidden="true" />{messages.clearPlaylist}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem id="playlist-storage-usage" disabled
+                      className="tabular-nums text-muted-foreground data-[disabled]:opacity-100">
+                      {messages.storageUsage(state.storedBytes === undefined ? "—" : formatStorage(state.storedBytes))}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -332,7 +306,7 @@ function App() {
             </Button>
             <Button
               type="button" size="icon" variant="ghost" className="transport-stop" aria-label={messages.stop} title={messages.stop}
-              disabled={!online || state.controlling || state.phase === "idle" || state.phase === "done"}
+              disabled={state.controlling || state.phase === "idle" || state.phase === "done"}
               onClick={() => void player.stop()}
             >
               <IconPlayerStopFilled aria-hidden="true" />
@@ -371,6 +345,7 @@ function App() {
       </header>
       <main className={state.tracks.length ? "playlist-page" : "playlist-page is-empty"} aria-label={messages.playlist}>
         {state.error && <p className="feedback" role="alert">{state.error}</p>}
+        {state.storageError && <p className="feedback" role="alert">{state.storageError}</p>}
         {loading && <span className="sr-only" role="status">{messages.preloading}</span>}
         {playing && state.status?.state === "buffering" && state.status.underruns > 0 && (
           <p className="feedback feedback-notice" role="status">{state.status.error}</p>
@@ -394,7 +369,7 @@ function App() {
                 onDragCancel: ({ active }) => messages.drag.cancel(trackName(active.id)),
               },
             }}
-            onDragEnd={({ active, over }) => { if (over) player.reorder(Number(active.id), Number(over.id)); }}
+            onDragEnd={({ active, over }) => { if (over) player.reorder(String(active.id), String(over.id)); }}
           >
             <SortableContext items={state.tracks.map(track => track.id)} strategy={verticalListSortingStrategy}>
               <ol className="playlist">

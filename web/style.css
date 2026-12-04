@@ -333,7 +333,7 @@ button:not(:disabled) { cursor: pointer; }
   .banner-start .brand { grid-area: 1 / 1 / 2 / 3; justify-self: start; }
   .banner .brand img { inline-size: 28px; block-size: 28px; }
   .banner-add { grid-area: 2 / 1; justify-self: start; }
-  .banner-add-main { inline-size: 36px; padding-inline: 0; }
+  .banner-add-main { inline-size: 32px; padding-inline: 0; }
   .banner-add-main span { display: none; }
   .banner-end { grid-area: 1 / 2 / 2 / 4; justify-self: end; }
   .transport { grid-area: 2 / 2; }

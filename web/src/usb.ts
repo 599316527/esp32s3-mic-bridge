@@ -1,5 +1,6 @@
 import { decodeFirmwareVersion } from "./firmware-version";
 import { messages } from "./i18n";
+import { LocalizedError } from "./ui-error";
 
 const filter = { vendorId: 0x303a, productId: 0x4001, classCode: 0xff, subclassCode: 0x42, protocolCode: 1 };
 const frameBytes = 4096;
@@ -7,7 +8,7 @@ const frameHeader = 12;
 export const usbPayloadBytes = frameBytes - frameHeader;
 let serial: string | null = null;
 
-class UsbConnectionError extends Error {
+class UsbConnectionError extends LocalizedError {
   constructor(message: string) { super(message); this.name = "UsbConnectionError"; }
 }
 
@@ -36,6 +37,7 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
       requestType: "vendor", recipient: "interface", request: code, index: match.interfaceNumber, value: 0,
     });
     return {
+      deviceId: serial ?? undefined,
       name: serial ? `MicBridge-${serial.slice(-4).toUpperCase()}` : device.productName ?? undefined,
       close,
       async readFirmwareVersion(): Promise<string | undefined> {
@@ -76,13 +78,15 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
   }
 }
 
-export async function connectUsb(onDisconnect: () => void, verifyFirmware: (version: string | undefined) => void) {
+export async function connectUsb(onDisconnect: () => void, verifyFirmware: (version: string | undefined) => void,
+  rememberedOnly: boolean) {
   const usb = navigator.usb;
   if (!usb) throw new UsbConnectionError(messages.errors.usbUnavailable);
   const remembered = serial === null ? undefined :
     (await usb.getDevices()).find(device => device.serialNumber === serial &&
       device.vendorId === filter.vendorId && device.productId === filter.productId);
   let device: USBDevice;
+  if (rememberedOnly && !remembered) throw new UsbConnectionError(messages.errors.usbDeviceMissing);
   try {
     device = remembered ?? await usb.requestDevice({ filters: [filter] });
   } catch (error) {
