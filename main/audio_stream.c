@@ -9,6 +9,7 @@
 static stream_core_t stream;
 static audio_source_t owner;
 static audio_source_t selected_source;
+static bool ble_connected;
 static SemaphoreHandle_t mutex;
 static uint8_t usb_packets[8][AUDIO_MAX_PACKET_BYTES];
 static uint8_t usb_packet_read;
@@ -32,6 +33,13 @@ esp_err_t audio_stream_init(void)
     return ESP_OK;
 }
 
+void audio_stream_set_ble_connected(bool connected)
+{
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    ble_connected = connected;
+    xSemaphoreGive(mutex);
+}
+
 stream_result_t audio_stream_select_source(audio_source_t source)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
@@ -39,9 +47,12 @@ stream_result_t audio_stream_select_source(audio_source_t source)
     stream_result_t result = STREAM_CONFLICT;
     if (source == selected_source || stream.state == STREAM_IDLE ||
         stream.state == STREAM_DONE || stream.state == STREAM_FAILED) {
-        selected_source = source;
+        result = STREAM_OK;
+    } else if (source == AUDIO_SOURCE_USB && owner == AUDIO_SOURCE_BLE && !ble_connected) {
+        stream_core_stop(&stream);
         result = STREAM_OK;
     }
+    if (result == STREAM_OK) selected_source = source;
     xSemaphoreGive(mutex);
     if (changed && result == STREAM_OK) usb_microphone_schedule_profile();
     return result;

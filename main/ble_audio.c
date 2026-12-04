@@ -128,6 +128,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             break;
         }
         ESP_LOGI(TAG, "connected handle=%u", event->connect.conn_handle);
+        audio_stream_set_ble_connected(true);
         audio_stream_select_source(AUDIO_SOURCE_BLE);
         link_handle = event->connect.conn_handle;
         link_step = 0;
@@ -135,6 +136,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnected reason=%d", event->disconnect.reason);
+        audio_stream_set_ble_connected(false);
         ble_npl_callout_stop(&link_timer);
         advertise();
         break;

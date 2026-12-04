@@ -7,6 +7,7 @@ esp_err_t audio_stream_init(void);
 typedef enum { AUDIO_SOURCE_BLE, AUDIO_SOURCE_USB } audio_source_t;
 
 stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument);
+void audio_stream_set_ble_connected(bool connected);
 stream_result_t audio_stream_select_source(audio_source_t source);
 audio_source_t audio_stream_selected_source(void);
 stream_result_t audio_stream_append(audio_source_t source, uint32_t session, uint32_t offset,
