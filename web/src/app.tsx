@@ -10,15 +10,15 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   IconBluetooth, IconBluetoothOff, IconBrandGithub, IconBroadcast, IconChevronDown, IconCircleArrowUp,
-  IconGhost2, IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled, IconPlugOff,
+  IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled, IconPlugOff,
   IconPlus, IconTrash, IconUsb,
 } from "@tabler/icons-react";
-import { Dialog } from "radix-ui";
 import { Button } from "./components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { FirmwareButton } from "./firmware-dialog";
 import { readBundledFirmwareVersion } from "./firmware-version";
+import { HelpDrawer } from "./help-drawer";
 import { language, messages } from "./i18n";
 import { player } from "./player";
 import type { Track } from "./player";
@@ -30,11 +30,16 @@ const detectTrack: CollisionDetection = args => args.pointerCoordinates ? pointe
 const storageUnits = [[1e9, "GB"], [1e6, "MB"], [1e3, "KB"]] as const;
 const storageNumber = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
 
-function Brand() {
+function Brand({ intro }: { intro?: string }) {
   return (
     <div className="brand">
-      <img src="/logo.svg" width="36" height="36" alt="" />
-      <h1>MicBridge</h1>
+      <div className="brand-logo">
+        <img src="/logo.svg" width="36" height="36" alt="" />
+      </div>
+      <div>
+        <h1>MicBridge</h1>
+        {intro && <span className="brand-intro">{intro}</span>}
+      </div>
     </div>
   );
 }
@@ -134,52 +139,17 @@ function App() {
     const connectionError = state.connectionKind === connectionTab ? state.error : "";
     return (
       <main className="connect-screen">
-        <Button asChild variant="ghost" className="min-h-11 justify-self-end">
-          <a href="https://github.com/599316527/esp32s3-mic-bridge/releases">
-            <IconBrandGithub aria-hidden="true" />
-            CLI
-          </a>
-        </Button>
+        <header className="connect-actions">
+          <Button asChild variant="ghost" className="min-h-11">
+            <a href="https://github.com/599316527/esp32s3-mic-bridge/releases">
+              <IconBrandGithub aria-hidden="true" />
+              CLI
+            </a>
+          </Button>
+          <HelpDrawer />
+        </header>
         <div className="connect-content">
-          <Brand />
-          <p className="connection-intro">
-            {messages.connectionIntro}{"\u00a0"}
-            <Dialog.Root>
-              <Dialog.Trigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  className="connection-info-trigger"
-                  aria-label={messages.whyMicBridge}
-                  title={messages.whyMicBridge}
-                >
-                  <IconGhost2 className="size-4" aria-hidden="true" />
-                </Button>
-              </Dialog.Trigger>
-              <Dialog.Portal>
-                <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
-                <Dialog.Content className="connection-info-dialog fixed top-1/2 left-1/2 z-50 w-[calc(100%-2*var(--gutter))] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border bg-popover p-6 text-popover-foreground">
-                  <Dialog.Title className="text-xl font-semibold">{messages.whyMicBridge}</Dialog.Title>
-                  <Dialog.Description className="mt-2 text-sm text-muted-foreground">
-                    {messages.speakerRecordingExplanation}
-                  </Dialog.Description>
-                  <img
-                    className="connection-illustration mt-4"
-                    src="/illustrations/speaker-phone-loss.webp"
-                    width="2172"
-                    height="724"
-                    alt={messages.speakerRecordingAlt}
-                  />
-                  <div className="mt-4 flex justify-end">
-                    <Dialog.Close asChild>
-                      <Button type="button" variant="ghost" className="min-h-11">{messages.close}</Button>
-                    </Dialog.Close>
-                  </div>
-                </Dialog.Content>
-              </Dialog.Portal>
-            </Dialog.Root>
-          </p>
+          <Brand intro={messages.brandIntro} />
           <Tabs
             className="connection-tabs"
             value={connectionTab}
@@ -195,7 +165,7 @@ function App() {
             </TabsList>
             <TabsContent value="bluetooth" className="connection-panel">
               <img
-                className="state-illustration connection-illustration"
+                className="connection-illustration"
                 src="/illustrations/bluetooth-routing.webp"
                 width="2172"
                 height="724"
@@ -205,7 +175,7 @@ function App() {
               <Button
                 type="button"
                 size="lg"
-                className="connection-bluetooth-button"
+                className="connection-bluetooth-button min-h-11"
                 disabled={connecting || !bundledVersion}
                 onClick={() => connectDevice("bluetooth")}
               >
@@ -215,7 +185,7 @@ function App() {
             </TabsContent>
             <TabsContent value="usb" className="connection-panel">
               <img
-                className="state-illustration connection-illustration"
+                className="connection-illustration"
                 src="/illustrations/usb-routing.webp"
                 width="2172"
                 height="724"
@@ -225,6 +195,7 @@ function App() {
               <Button
                 type="button"
                 size="lg"
+                className="min-h-11"
                 disabled={connecting || !bundledVersion}
                 onClick={() => connectDevice("usb")}
               >
@@ -235,7 +206,7 @@ function App() {
           </Tabs>
           {connectionError && <p className="feedback" role="alert">{connectionError}</p>}
         </div>
-        <footer className="flex flex-wrap items-center justify-center gap-x-2 text-center">
+        <footer className="connect-footer">
           <FirmwareButton disabled={connecting} version={bundledVersion} />
         </footer>
       </main>

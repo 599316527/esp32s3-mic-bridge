@@ -21,7 +21,7 @@ export function FirmwareButton({ disabled, version }: {
     version === null ? messages.flash.versionUnavailable : messages.flash.versionLoading;
 
   async function start(): Promise<void> {
-    if (!serial || !version || pending.current) return;
+    if (disabled || !serial || !version || pending.current) return;
     pending.current = true;
     setState({ phase: "selecting" });
     let port: SerialPort | undefined;
@@ -61,7 +61,8 @@ export function FirmwareButton({ disabled, version }: {
       setOpen(next);
     }}>
       <Dialog.Trigger asChild>
-        <Button type="button" variant="ghost" size="lg" className="min-h-11" disabled={disabled} aria-describedby="bundled-firmware-version">
+        <Button type="button" variant="ghost" size="lg" className="min-h-11"
+          disabled={disabled} aria-describedby="bundled-firmware-version">
           <IconDeviceUsb aria-hidden="true" />{messages.flash.title}
         </Button>
       </Dialog.Trigger>
@@ -69,26 +70,27 @@ export function FirmwareButton({ disabled, version }: {
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 z-50 w-[calc(100%-2*var(--gutter))] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border bg-popover p-6 text-popover-foreground"
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2*var(--gutter))] w-[calc(100%-2*var(--gutter))] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-border bg-popover p-6 text-popover-foreground sm:p-10"
           onEscapeKeyDown={event => { if (pending.current) event.preventDefault(); }}
           onInteractOutside={event => { if (pending.current) event.preventDefault(); }}
         >
-          <Dialog.Title className="text-xl font-semibold">{messages.flash.title}</Dialog.Title>
+          <Dialog.Title className="text-2xl font-semibold sm:text-3xl">{messages.flash.title}</Dialog.Title>
           <p className="mt-2 text-sm font-medium" role="status">{versionLabel}</p>
-          <Dialog.Description className="mt-2 text-sm text-muted-foreground">
+          <Dialog.Description className="mt-4 text-sm leading-relaxed text-muted-foreground sm:text-base">
             {messages.flash.board} {serial ? messages.flash.cable : messages.flash.browser}
           </Dialog.Description>
-          {state.phase === "error" ? (
-            <p className="mt-4 text-sm break-words text-destructive" role="alert">{messages.flash.failed} {state.message}</p>
-          ) : (
-            <p className="mt-4 text-sm" role="status">
-              {messages.flash.status[state.phase]}{state.phase === "writing" && ` ${state.percent}%`}
-            </p>
+          <img className="connection-illustration mx-auto mt-6 block sm:mt-8" src="/illustrations/firmware-flash.webp"
+            width="2172" height="724" alt={messages.flash.illustrationAlt} />
+          <p className="text-sm not-empty:mt-2" role="status">
+            {state.phase === "error" ? "" : messages.flash.status[state.phase]}{state.phase === "writing" && ` ${state.percent}%`}
+          </p>
+          {state.phase === "error" && (
+            <p className="mt-2 text-sm break-words text-destructive" role="alert">{messages.flash.failed} {state.message}</p>
           )}
           {state.phase === "writing" && (
-            <progress className="mt-2 h-2 w-full accent-primary" value={state.percent} max={100} aria-label={messages.flash.progress} />
+            <progress className="firmware-progress" value={state.percent} max={100} aria-label={messages.flash.progress} />
           )}
-          <div className="mt-6 flex flex-wrap justify-end gap-2">
+          <div className="mt-6 flex flex-wrap justify-end gap-2 sm:mt-8">
             <Dialog.Close asChild>
               <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>{messages.flash.close}</Button>
             </Dialog.Close>

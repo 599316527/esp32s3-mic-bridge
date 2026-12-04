@@ -82,13 +82,107 @@ button:not(:disabled) { cursor: pointer; }
   padding: var(--gutter);
 }
 
+.connect-actions {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .connect-content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-content: center;
   justify-items: center;
-  gap: 24px;
+  gap: 48px;
   inline-size: min(520px, 100%);
 }
+
+.connect-footer {
+  inline-size: min(520px, 100%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 8px;
+  text-align: center;
+}
+
+.help-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgb(0 0 0 / 40%);
+}
+
+.help-drawer {
+  --drawer-gutter: clamp(20px, 6vw, 40px);
+  position: fixed;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 51;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  inline-size: min(680px, 100%);
+  border-inline-start: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 32px rgb(0 0 0 / 18%);
+}
+
+.help-drawer[data-state="open"] { animation: help-drawer-in 180ms ease-out; }
+.help-drawer[data-state="closed"] { animation: help-drawer-out 150ms ease-in; }
+.help-drawer-overlay[data-state="open"] { animation: help-overlay-in 180ms ease-out; }
+.help-drawer-overlay[data-state="closed"] { animation: help-overlay-out 150ms ease-in; }
+
+@keyframes help-drawer-in { from { transform: translateX(100%); } }
+@keyframes help-drawer-out { to { transform: translateX(100%); } }
+@keyframes help-overlay-in { from { opacity: 0; } }
+@keyframes help-overlay-out { to { opacity: 0; } }
+
+.help-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px var(--drawer-gutter);
+  border-block-end: 1px solid var(--line);
+  font-size: 24px;
+  font-weight: 650;
+}
+
+.help-drawer-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(24px, 5vw, 36px) var(--drawer-gutter) 36px;
+  color: var(--muted-ink);
+  line-height: 1.55;
+}
+
+.help-drawer-body section + section { margin-block-start: clamp(28px, 5vw, 36px); }
+.help-drawer-body h3 { margin-block-end: 8px; color: var(--ink); font-size: 18px; font-weight: 650; }
+.help-drawer-body p + p { margin-block-start: 8px; }
+.help-drawer-body .connection-illustration {
+  inline-size: min(520px, calc(100% - 16px));
+  margin: 20px auto 0;
+}
+.help-drawer-body ol { padding-inline-start: 1.3rem; list-style: decimal; }
+.help-drawer-body li + li { margin-block-start: 6px; }
+
+.firmware-progress {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: 8px;
+  margin-block-start: 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.firmware-progress::-webkit-progress-bar { background: var(--muted); }
+.firmware-progress::-webkit-progress-value { background: var(--action); }
+.firmware-progress::-moz-progress-bar { background: var(--action); }
 
 .connection-tabs {
   inline-size: 100%;
@@ -100,6 +194,8 @@ button:not(:disabled) { cursor: pointer; }
   gap: 24px;
 }
 
+.connection-panel > .connection-illustration { aspect-ratio: 3 / 1; }
+
 .brand {
   display: flex;
   align-items: center;
@@ -110,30 +206,20 @@ button:not(:disabled) { cursor: pointer; }
   letter-spacing: -0.025em;
 }
 
-.brand img { flex: none; }
+.brand-logo { flex: none; }
 
-.connect-screen .brand { font-size: 28px; }
-.connect-screen .brand img { width: 52px; height: 52px; }
-
-.connection-intro {
-  max-inline-size: 100%;
-  margin: 0;
+.brand-intro {
+  display: block;
   color: var(--muted-ink);
   font-size: 16px;
-  line-height: 1.55;
-  text-align: center;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: normal;
 }
 
-.connection-info-trigger {
-  vertical-align: baseline;
-  margin-inline-start: 2px;
-  color: var(--focus);
-}
-
-.connection-info-dialog {
-  max-block-size: calc(100dvh - 48px);
-  overflow-y: auto;
-}
+.connect-screen .brand { font-size: 28px; }
+.connect-screen .brand h1 { line-height: 32px; }
+.connect-screen .brand img { width: 52px; height: 52px; }
 
 .connection-mode-description {
   max-inline-size: 480px;
@@ -162,7 +248,7 @@ button:not(:disabled) { cursor: pointer; }
 
 .connection-illustration {
   inline-size: min(520px, 100%);
-  aspect-ratio: auto;
+  block-size: auto;
 }
 
 .banner {
@@ -346,6 +432,7 @@ button:not(:disabled) { cursor: pointer; }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .help-drawer, .help-drawer-overlay { animation: none !important; }
   .track-row { transition: none !important; }
   .transport button { transition: none; }
   .transport button:not(:disabled):active { transform: none; }

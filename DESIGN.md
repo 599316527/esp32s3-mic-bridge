@@ -8,12 +8,11 @@ works without an internet connection.
 
 Layout: the document scrolls with the playlist and the playback banner sticks to the top. The banner groups brand and add, transport, then device and settings. Its groups wrap at phone widths. There is no inner playlist scroller.
 
-Layout: the connection screen keeps the Bluetooth and USB tabs in one stable row and centers the
-selected illustration -> tab-strip (https://github.com/changeroa/StyleGallery/blob/main/patterns/in-line-grouping/tab-strip.md); scroll owner: .connect-screen; anti-patterns: keep each mode's illustration beside its own action, without nested scrolling.
-The firmware button stays centered in the page footer. The firmware dialog stacks the USB
-instruction, status or progress, and actions within the existing page gutters.
-The footer and firmware dialog show the bundled version. The banner shows the
-device version beside its connection status, with an upgrade icon when needed.
+Layout: the homepage centers the brand, short introduction, and Bluetooth and USB tabs.
+Each tab centers its own connection illustration above its connect action. The top-right
+Help button opens a drawer on the right with its own scroll area and a visible close button.
+The footer contains the flash action and latest firmware version.
+The playlist banner shows the device version beside its connection status, with an upgrade icon when needed.
 
 ## Tokens
 
@@ -31,16 +30,17 @@ The theme follows the system. The controls use shadcn/ui Button, Popover, Input 
 Primary action: connect MicBridge, then add audio or play the prepared playlist.
 Show track name, duration, reorder handle and the current track waveform. Place the 3–30 second preload input and loop switch in the settings popover. Show connection and recovery actions in the banner.
 
-The firmware dialog identifies the COM port to use. Its primary action opens
-the serial picker and starts flashing the bundled firmware. Show only the
-current stage, write progress, result, and a recovery action when needed.
+The footer's flash button opens a dialog with a COM-port illustration and the
+latest firmware version. The dialog opens the browser's serial picker and shows
+the current stage, progress, result, and retry action.
 
 ## Components and behavior
 
 The header and browser tab share a rounded triangular logo with a waveform cutout.
-The connection screen gives a short product introduction with an info dialog
-that explains acoustic loss, starts on Bluetooth and uses two tabs to select
-Bluetooth or USB. Each tab shows the audio route and its own connect action.
+The Help drawer explains the hardware, illustrates the replay testing use case,
+and lists the setup steps, including which port to use. The homepage starts on
+Bluetooth and uses two tabs to select Bluetooth or USB.
+Each tab shows the audio route and its own connect action.
 Successful connection opens the playlist. The playlist stays open if
 the device disconnects. Reconnect from the device button in the banner.
 The connection and empty playlist screens each place a transparent spot
@@ -65,13 +65,14 @@ during preload and playback. Stop retains the playlist.
 | Ready | Selected duration loaded, or the whole shorter clip | Play or reorder | Local control |
 | Playing or paused | Current waveform and transport controls | Play, pause or stop | Chunks with backpressure |
 | Disconnected | Playlist retained and reconnect button shown | Reconnect | Reopen the selected Bluetooth or USB device |
-| Firmware dialog ready | COM Type-C instruction and serial picker action | Select a port | None until the user acts |
-| Serial unavailable | Desktop browser requirement | Close | None |
+| Help open | Product, replay testing, and setup instructions | Close the drawer | None |
+| Ready to flash | Firmware version, COM-port illustration and flash action in the dialog | Select a port or close | None until the user acts |
+| Serial unavailable | Web Serial support message in the dialog | Close the dialog | None |
 | Serial picker open | Waiting for a port | Select or cancel in the browser | Web Serial permission request |
 | Preparing firmware | Loading or connecting status | Wait | Fetch bundled image and detect the board |
 | Flashing | Write progress, then verification and restart | Wait | Write and verify flash, then reset |
-| Firmware failed | Failure and recovery details | Retry or close | None until retry |
-| Firmware installed | Completion status | Close | None |
+| Firmware failed | Failure and recovery details in the dialog | Retry or close | None until retry |
+| Firmware installed | Completion status in the dialog | Close the dialog and connect to MicBridge | None |
 
 The page never requests browser microphone permission: USB recording belongs to
 the target application. Closing the page can stop the audio supply; an underrun

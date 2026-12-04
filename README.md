@@ -1,8 +1,14 @@
 # MicBridge · ESP32-S3 USB Audio Device
 
-Current firmware for the [YD-ESP32-S3](https://github.com/vcc-gnd/YD-ESP32-S3/tree/main):
+MicBridge is an open-source hardware audio bridge that appears as a USB
+microphone to a phone or computer. It feeds dumped audio as-is into a recording
+app for replay tests, avoiding the voices and room noise a phone can pick up
+when recording from computer speakers. Flash the MicBridge firmware onto a
+[YD-ESP32-S3](https://github.com/vcc-gnd/YD-ESP32-S3/tree/main) development board,
+connect the board's USB port to the recording device with a USB data cable,
+then use the web app to stream audio to MicBridge over Bluetooth or USB.
 
-The product name is MicBridge. Bluetooth uses `MicBridge-XXXX` and USB
+Bluetooth uses `MicBridge-XXXX` and USB
 audio uses `BridgeMic-XXXX`. Both names end in the last four characters of the
 device's USB serial number, in uppercase hexadecimal.
 
@@ -119,10 +125,14 @@ on the page and checked during connection.
 
 ## Flash in the browser
 
+The bundled firmware targets ESP32-S3 N16R8 development boards with 16 MB of
+flash and 8 MB of PSRAM.
+
 Run `sh scripts/serve.sh` and open **http://localhost:18765** in desktop Chrome
-or Edge. Connect the board's COM Type-C port with a USB data cable. On the
-MicBridge home screen, click **Flash firmware**, then **Select port and flash**, and choose the
-board's serial port. Keep the cable connected until the page reports completion.
+or Edge. Connect the board's COM Type-C port with a USB data cable. At the bottom
+of the MicBridge home screen, click **Flash firmware**, then **Select port and
+flash** and choose the board's serial port. Keep the cable connected until the
+page reports completion.
 
 ## Flash from macOS
 
