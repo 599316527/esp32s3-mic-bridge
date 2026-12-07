@@ -171,7 +171,6 @@ function App() {
                 height="724"
                 alt={messages.bluetoothFlowAlt}
               />
-              <p className="connection-mode-description">{messages.bluetoothModeDescription}</p>
               <Button
                 type="button"
                 size="lg"
@@ -191,7 +190,6 @@ function App() {
                 height="724"
                 alt={messages.usbFlowAlt}
               />
-              <p className="connection-mode-description">{messages.usbModeDescription}</p>
               <Button
                 type="button"
                 size="lg"
@@ -290,7 +288,7 @@ function App() {
                 <div className="device-identity">
                   <span>{state.deviceName}</span>
                   <div className="device-status">
-                    <span>{messages.connected}</span>
+                    <span>{messages.deviceAudioFormat(state.sampleRate)}</span>
                     <span className="shrink-0">· {state.firmwareVersion ? `v${state.firmwareVersion}` : messages.firmwareVersionUnknown}</span>
                     {upgradeLabel && (
                       <span className="device-upgrade" role="img" aria-label={upgradeLabel} title={upgradeLabel}>

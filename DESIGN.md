@@ -12,7 +12,7 @@ Layout: the homepage centers the brand, short introduction, and Bluetooth and US
 Each tab centers its own connection illustration above its connect action. The top-right
 Help button opens a drawer on the right with its own scroll area and a visible close button.
 The footer contains the flash action and latest firmware version.
-The playlist banner shows the device version beside its connection status, with an upgrade icon when needed.
+The playlist banner shows the connected device's microphone sample rate, channel count, and firmware version, with an upgrade icon when needed.
 
 ## Tokens
 
