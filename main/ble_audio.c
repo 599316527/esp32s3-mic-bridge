@@ -6,6 +6,7 @@
 #include "device_identity.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "host/ble_att.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -21,6 +22,7 @@ static struct ble_npl_callout link_timer;
 static uint16_t link_handle;
 static unsigned link_step;
 
+#define LINK_TUNING_STEP_MS 250u
 #define AUDIO_UUID(id) BLE_UUID128_INIT(0x12, 0xed, 0x2b, 0x61, 0x7b, 0x8a, \
     0x46, 0xae, 0x33, 0x4b, 0x40, 0x0c, id, 0x00, 0xb9, 0x83)
 static const ble_uuid128_t service_uuid = AUDIO_UUID(1);
@@ -46,8 +48,10 @@ static int access_status(uint16_t connection, uint16_t handle,
     (void)handle;
     (void)arg;
     uint8_t value[AUDIO_STATUS_SIZE];
-    const bool ready = link_step >= 3 && usb_microphone_rate() == AUDIO_SAMPLE_RATE;
-    audio_protocol_status(value, last_result, ble_att_mtu(connection), ready, AUDIO_SOURCE_BLE);
+    const uint16_t mtu = ble_att_mtu(connection);
+    const bool mtu_ready = mtu > BLE_ATT_MTU_DFLT || link_step >= 3;
+    const bool ready = mtu_ready && usb_microphone_rate() == AUDIO_SAMPLE_RATE;
+    audio_protocol_status(value, last_result, mtu, ready, AUDIO_SOURCE_BLE);
     return os_mbuf_append(ctxt->om, value, sizeof(value)) == 0 ?
            0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
@@ -115,7 +119,7 @@ static void configure_link(struct ble_npl_event *event)
     }
     default: return;
     }
-    if (link_step < 3) ble_npl_callout_reset(&link_timer, ble_npl_time_ms_to_ticks32(3000));
+    if (link_step < 3) ble_npl_callout_reset(&link_timer, ble_npl_time_ms_to_ticks32(LINK_TUNING_STEP_MS));
 }
 
 static int gap_event(struct ble_gap_event *event, void *arg)
@@ -132,7 +136,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         audio_stream_select_source(AUDIO_SOURCE_BLE);
         link_handle = event->connect.conn_handle;
         link_step = 0;
-        ble_npl_callout_reset(&link_timer, ble_npl_time_ms_to_ticks32(3000));
+        ble_npl_callout_reset(&link_timer, ble_npl_time_ms_to_ticks32(LINK_TUNING_STEP_MS));
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnected reason=%d", event->disconnect.reason);
