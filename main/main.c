@@ -1,6 +1,7 @@
 #include <inttypes.h>
 #include <stdint.h>
 
+#include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_flash.h"
 #include "esp_log.h"
@@ -17,8 +18,22 @@
 #include "usb_microphone.h"
 
 static const char *TAG = "micbridge";
+static const gpio_num_t boot_button = GPIO_NUM_0;
+static const uint32_t led_brightness = 16;
 
-typedef enum { LED_RED, LED_BLUE, LED_GREEN } playback_led_t;
+static uint32_t status_led_color(const stream_core_t *state, bool speaker)
+{
+    const uint32_t red = led_brightness << 16;
+    const uint32_t green = led_brightness << 8;
+    const uint32_t blue = led_brightness;
+    if (speaker) return (red >> 1) | blue;
+    if (state->state == STREAM_PLAYING) return green;
+    if (state->state == STREAM_BUFFERING) {
+        if (state->playback_requested) return red | blue;
+        if (state->received < state->total) return red;
+    }
+    return 0;
+}
 
 void app_main(void)
 {
@@ -43,9 +58,14 @@ void app_main(void)
     };
     led_strip_handle_t strip;
     ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &strip));
-    const uint32_t brightness = 16;
-    ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, brightness, 0, 0));
-    ESP_ERROR_CHECK(led_strip_refresh(strip));
+    ESP_ERROR_CHECK(led_strip_clear(strip));
+
+    const gpio_config_t button_config = {
+        .pin_bit_mask = 1ULL << boot_button,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&button_config));
 
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(audio_stream_init());
@@ -53,19 +73,27 @@ void app_main(void)
     ESP_ERROR_CHECK(ble_audio_init());
     ESP_LOGI(TAG, "USB microphone ready: 16 kHz via Bluetooth or 48 kHz via USB; PSRAM buffer: 4 MB");
     stream_state_t previous = STREAM_IDLE;
-    playback_led_t previous_color = LED_RED;
+    uint32_t previous_color = 0;
+    bool button_sample = gpio_get_level(boot_button) == 0;
+    bool button_pressed = button_sample;
+    bool speaker = false;
 
     while (1) {
+        const bool pressed = gpio_get_level(boot_button) == 0;
+        if (pressed == button_sample && pressed != button_pressed) {
+            button_pressed = pressed;
+            if (button_pressed) {
+                speaker = audio_stream_toggle_speaker() == AUDIO_SOURCE_SPEAKER;
+                ESP_LOGI(TAG, "Input mode: %s", speaker ? "USB speaker" : "Bluetooth/USB stream");
+            }
+        }
+        button_sample = pressed;
+
         const stream_core_t state = audio_stream_status();
-        const bool loading = state.state == STREAM_BUFFERING &&
-            (state.playback_requested ||
-             (state.buffered < state.prefill_bytes && state.received < state.total));
-        const playback_led_t color = state.state == STREAM_PLAYING ? LED_GREEN :
-                                     loading ? LED_BLUE : LED_RED;
+        const uint32_t color = status_led_color(&state, speaker);
         if (color != previous_color) {
-            ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, color == LED_RED ? brightness : 0,
-                                               color == LED_GREEN ? brightness : 0,
-                                               color == LED_BLUE ? brightness : 0));
+            ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, color >> 16, (color >> 8) & 0xff,
+                                               color & 0xff));
             ESP_ERROR_CHECK(led_strip_refresh(strip));
             previous_color = color;
         }
@@ -75,6 +103,6 @@ void app_main(void)
                      state.underruns, state.error);
             previous = state.state;
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

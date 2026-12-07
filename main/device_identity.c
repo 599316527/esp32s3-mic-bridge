@@ -18,6 +18,7 @@ esp_err_t device_identity_init(void)
     const char *suffix = identity.serial + sizeof(identity.serial) - sizeof("0000");
     snprintf(identity.bluetooth_name, sizeof(identity.bluetooth_name), "MicBridge-%.4s", suffix);
     snprintf(identity.microphone_name, sizeof(identity.microphone_name), "BridgeMic-%.4s", suffix);
+    snprintf(identity.speaker_name, sizeof(identity.speaker_name), "BridgeIn-%.4s", suffix);
     return ESP_OK;
 }
 

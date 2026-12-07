@@ -9,6 +9,7 @@
 static stream_core_t stream;
 static audio_source_t owner;
 static audio_source_t selected_source;
+static audio_source_t previous_stream_source;
 static bool ble_connected;
 static SemaphoreHandle_t mutex;
 static uint8_t usb_packets[8][AUDIO_MAX_PACKET_BYTES];
@@ -43,6 +44,10 @@ void audio_stream_set_ble_connected(bool connected)
 stream_result_t audio_stream_select_source(audio_source_t source)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
+    if (selected_source == AUDIO_SOURCE_SPEAKER) {
+        xSemaphoreGive(mutex);
+        return STREAM_CONFLICT;
+    }
     const bool changed = source != selected_source;
     stream_result_t result = STREAM_CONFLICT;
     if (source == selected_source || stream.state == STREAM_IDLE ||
@@ -66,9 +71,29 @@ audio_source_t audio_stream_selected_source(void)
     return source;
 }
 
+audio_source_t audio_stream_toggle_speaker(void)
+{
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    if (selected_source == AUDIO_SOURCE_SPEAKER) {
+        selected_source = previous_stream_source;
+    } else {
+        previous_stream_source = selected_source;
+        selected_source = AUDIO_SOURCE_SPEAKER;
+        stream_core_stop(&stream);
+    }
+    const audio_source_t source = selected_source;
+    xSemaphoreGive(mutex);
+    usb_microphone_schedule_profile();
+    return source;
+}
+
 stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
+    if (selected_source == AUDIO_SOURCE_SPEAKER) {
+        xSemaphoreGive(mutex);
+        return STREAM_CONFLICT;
+    }
     const audio_source_t previous_source = selected_source;
     stream_result_t result = STREAM_CONFLICT;
     if (opcode == 6) {
@@ -76,7 +101,7 @@ stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint
         if (result == STREAM_OK) selected_source = source;
     } else if (opcode == 1) {
         const uint32_t rate = source == AUDIO_SOURCE_USB ? AUDIO_USB_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
-        if (selected_source == source && usb_microphone_rate() == rate) {
+        if (selected_source == source && usb_microphone_source_ready(source)) {
             result = stream_core_begin(&stream, argument, rate);
             if (result == STREAM_OK) owner = source;
         }
@@ -99,7 +124,8 @@ stream_result_t audio_stream_append(audio_source_t source, uint32_t session, uin
                                     const uint8_t *data, size_t size)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = owner == source && session == stream.session ?
+    const stream_result_t result = selected_source != AUDIO_SOURCE_SPEAKER &&
+        owner == source && session == stream.session ?
         stream_core_append(&stream, data, size, offset) : STREAM_CONFLICT;
     if (result != STREAM_OK && owner == source && session == stream.session &&
         (stream.state == STREAM_BUFFERING || stream.state == STREAM_ARMED ||
