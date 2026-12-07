@@ -12,6 +12,7 @@
 
 static _Atomic uint32_t microphone_rate = AUDIO_SAMPLE_RATE;
 static esp_timer_handle_t profile_timer;
+static esp_timer_handle_t reconnect_timer;
 
 uint32_t usb_microphone_rate(void)
 {
@@ -23,16 +24,27 @@ static uint32_t selected_rate(void)
     return audio_stream_selected_source() == AUDIO_SOURCE_USB ? AUDIO_USB_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
 }
 
+static void reconnect_profile(void *arg)
+{
+    (void)arg;
+    atomic_store(&microphone_rate, selected_rate());
+    tud_connect();
+}
+
+static void queue_profile_reconnect(void *arg)
+{
+    usbd_defer_func(reconnect_profile, arg, false);
+}
+
 static void apply_profile(void *arg)
 {
     (void)arg;
-    if (usb_microphone_rate() == selected_rate()) return;
+    const uint32_t current_rate = usb_microphone_rate();
+    if (current_rate == 0 || current_rate == selected_rate()) return;
     tud_disconnect();
     atomic_store(&microphone_rate, 0);
     audio_stream_usb(false);
-    vTaskDelay(pdMS_TO_TICKS(300));
-    atomic_store(&microphone_rate, selected_rate());
-    tud_connect();
+    ESP_ERROR_CHECK(esp_timer_start_once(reconnect_timer, 300000));
 }
 
 static void queue_profile_change(void *arg)
@@ -82,6 +94,11 @@ esp_err_t usb_microphone_init(void)
         .callback = queue_profile_change, .name = "usb_profile",
     };
     error = esp_timer_create(&profile_timer_config, &profile_timer);
+    if (error != ESP_OK) return error;
+    const esp_timer_create_args_t reconnect_timer_config = {
+        .callback = queue_profile_reconnect, .name = "usb_reconnect",
+    };
+    error = esp_timer_create(&reconnect_timer_config, &reconnect_timer);
     if (error != ESP_OK) return error;
     if (xTaskCreatePinnedToCore(usb_task, "usb_audio", 4096, NULL, 20,
                                 NULL, 1) != pdPASS) {
