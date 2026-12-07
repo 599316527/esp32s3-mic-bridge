@@ -2,7 +2,6 @@ import { z } from "zod";
 
 const key = "micbridge:preferences";
 const schema = z.object({
-  preload: z.number().int().min(3).max(30).default(3).catch(3),
   loop: z.boolean().default(false).catch(false),
   autoReconnect: z.boolean().default(true).catch(true),
 });
@@ -19,9 +18,9 @@ export function readPreferences(): Preferences {
   return schema.parse({});
 }
 
-export function savePreferences({ preload, loop, autoReconnect }: Preferences): void {
+export function savePreferences({ loop, autoReconnect }: Preferences): void {
   try {
-    localStorage.setItem(key, JSON.stringify({ preload, loop, autoReconnect }));
+    localStorage.setItem(key, JSON.stringify({ loop, autoReconnect }));
   } catch (error) {
     console.warn("Could not save MicBridge preferences", error);
   }

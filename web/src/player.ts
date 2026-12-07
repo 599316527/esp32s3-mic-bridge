@@ -8,7 +8,7 @@ import type { SavedTrack } from "./playlist-storage";
 import { readPreferences, savePreferences } from "./preferences";
 import type { Preferences } from "./preferences";
 import { localizedMessage } from "./ui-error";
-import { play, prepare } from "./upload";
+import { continuePreloading, play, prepare } from "./upload";
 import type { PreparedAudio } from "./upload";
 
 export type Track = SavedTrack & { duration: number | undefined };
@@ -206,14 +206,6 @@ function reorder(source: string, target: string): void {
   if (state.phase === "ready" || state.phase === "preloading") void preloadFirst();
 }
 
-function setPreload(seconds: number): void {
-  if (!Number.isInteger(seconds) || seconds < 3 || seconds > 30 || seconds === state.preload ||
-      state.phase === "playing" || state.phase === "paused" || state.phase === "preloading" || state.controlling) return;
-  publish({ preload: seconds });
-  savePreferences(state);
-  if (state.phase === "ready") void preloadFirst();
-}
-
 function updateProgress(status: AudioStatus, sourceOffset: number): void {
   const progress = {
     ...status, total: status.total + sourceOffset,
@@ -226,9 +218,7 @@ function updateProgress(status: AudioStatus, sourceOffset: number): void {
 }
 
 async function loadTrack(track: Track, signal: AbortSignal, sourceOffset = 0): Promise<NonNullable<typeof prepared>> {
-  if (prepared?.id === track.id && prepared.transfer.prefillSeconds === state.preload &&
-      prepared.transfer.sourceOffset === sourceOffset) return prepared;
-  const preload = state.preload;
+  if (prepared?.id === track.id && prepared.transfer.sourceOffset === sourceOffset) return prepared;
   const sampleRate = state.sampleRate;
   prepared = undefined;
   publish({ phase: "preloading", currentId: track.id, peaks: undefined, status: undefined, error: "" });
@@ -239,7 +229,7 @@ async function loadTrack(track: Track, signal: AbortSignal, sourceOffset = 0): P
   setDuration(track.id, pcm.byteLength / (sampleRate * 2));
   publish({ peaks: waveformPeaks(pcm) });
   await resetDevice(signal);
-  const transfer = await prepare(pcm, preload, signal, status => {
+  const transfer = await prepare(pcm, 3, signal, status => {
     signal.throwIfAborted();
     updateProgress(status, sourceOffset);
   }, sourceOffset);
@@ -273,20 +263,34 @@ async function preloadFirst(): Promise<void> {
       const loaded = await loadTrack(track, signal);
       signal.throwIfAborted();
       track = state.tracks[0];
-      if (track?.id === loaded.id && state.preload === loaded.transfer.prefillSeconds) {
-        publish({ phase: "ready" });
+      if (track?.id !== loaded.id) continue;
+      publish({ phase: "ready" });
+      const transfer = await continuePreloading(loaded.pcm, loaded.transfer, signal, status => {
+        signal.throwIfAborted();
+        updateProgress(status, loaded.transfer.sourceOffset);
+      }, () => !playlistRun && state.tracks[0]?.id === loaded.id);
+      signal.throwIfAborted();
+      prepared = { ...loaded, transfer };
+      if (playlistRun) {
+        await streamPlaylist(playlistRun, signal);
         return;
       }
+      track = state.tracks[0];
+      if (track?.id === loaded.id) return;
     }
   });
 }
 
 async function start(restoring = false): Promise<void> {
-  if (job || state.controlling || state.connection !== "online") return;
+  if ((job && state.phase !== "ready") || state.controlling || state.connection !== "online") return;
   const first = state.tracks[0];
   if (!first) return;
   const active = playlistRun ?? { played: new Set<string>(), trackId: first.id, offset: 0, paused: false };
   playlistRun = active;
+  if (job) {
+    publish({ phase: "preloading" });
+    return;
+  }
   await run(async signal => {
     if (restoring) {
       publish({ phase: "preloading" });
@@ -305,33 +309,37 @@ async function start(restoring = false): Promise<void> {
         return;
       }
     }
-    let track = state.tracks.find(item => item.id === active.trackId);
-    while (track !== undefined) {
-      if (decoded?.id !== track.id || active.offset < decoded.pcm.byteLength) {
-        const { pcm, transfer } = await loadTrack(track, signal, active.offset);
-        signal.throwIfAborted();
-        await play(pcm, transfer, signal, status => {
-          signal.throwIfAborted();
-          if (state.phase === "preloading" || state.phase === "ready") publish({ phase: "playing" });
-          updateProgress(status, transfer.sourceOffset);
-        });
-      }
-      active.played.add(track.id);
-      prepared = undefined;
-      track = state.tracks.find(item => !active.played.has(item.id));
-      if (track === undefined && state.loop) {
-        active.played.clear();
-        track = state.tracks[0];
-      }
-      if (track) {
-        active.trackId = track.id;
-        active.offset = 0;
-      }
-    }
-    playlistRun = undefined;
-    decoded = undefined;
-    publish({ phase: "done", currentId: undefined, peaks: undefined, status: undefined });
+    await streamPlaylist(active, signal);
   });
+}
+
+async function streamPlaylist(active: PlaylistRun, signal: AbortSignal): Promise<void> {
+  let track = state.tracks.find(item => item.id === active.trackId);
+  while (track !== undefined) {
+    if (decoded?.id !== track.id || active.offset < decoded.pcm.byteLength) {
+      const { pcm, transfer } = await loadTrack(track, signal, active.offset);
+      signal.throwIfAborted();
+      await play(pcm, transfer, signal, status => {
+        signal.throwIfAborted();
+        if (state.phase === "preloading" || state.phase === "ready") publish({ phase: "playing" });
+        updateProgress(status, transfer.sourceOffset);
+      });
+    }
+    active.played.add(track.id);
+    prepared = undefined;
+    track = state.tracks.find(item => !active.played.has(item.id));
+    if (track === undefined && state.loop) {
+      active.played.clear();
+      track = state.tracks[0];
+    }
+    if (track) {
+      active.trackId = track.id;
+      active.offset = 0;
+    }
+  }
+  playlistRun = undefined;
+  decoded = undefined;
+  publish({ phase: "done", currentId: undefined, peaks: undefined, status: undefined });
 }
 
 async function togglePlayback(): Promise<void> {
@@ -416,7 +424,6 @@ export const player = {
   addFiles,
   removeTracks,
   reorder,
-  setPreload,
   setLoop(loop: boolean) {
     publish({ loop });
     savePreferences(state);

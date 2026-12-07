@@ -23,12 +23,12 @@ Reference palette: smoke blue #395d73, pine #2a5955, amber #f2b33d, apricot #f2a
 Light: cream canvas #faf2e8, surface #fffaf4, text #273740, active row #f8e8d6, selection #f9e2cb, smoke-blue focus. The waveform uses ochre #a26617 for played audio and similar warm grays for loaded and unloaded audio.
 Dark: smoke-blue canvas #202e38, surface #293a44, text #fff2e3, active row #31434d, selection #554232, apricot focus. The waveform uses amber for played audio and similar blue grays for loaded and unloaded audio.
 Other size tokens: 1120px content width, 24px and 12px page gutters, 1px separators and 32px waveform height. Waveform bars are 2px wide and increase in count as space grows.
-The theme follows the system. The controls use shadcn/ui Button, Popover, Input and Switch. They share visible keyboard focus and pressed and disabled states.
+The theme follows the system. The controls use shadcn/ui Button, Popover and Switch. They share visible keyboard focus and pressed and disabled states.
 
 ## Screen brief
 
 Primary action: connect MicBridge, then add audio or play the prepared playlist.
-Show track name, duration, reorder handle and the current track waveform. Place the 3–30 second preload input and loop switch in the settings popover. Show connection and recovery actions in the banner.
+Show track name, duration, reorder handle and the current track waveform. Put the loop switch in the settings popover. Show connection and recovery actions in the banner.
 
 The footer's flash button opens a dialog with a COM-port illustration and the
 latest firmware version. The dialog opens the browser's serial picker and shows
@@ -62,7 +62,7 @@ during preload and playback. Stop retains the playlist.
 | Firmware major mismatch | Incompatibility message with both versions | Use matching firmware and web app | Close the device connection before sending audio |
 | Playlist empty | Centered add button | Add files | Local file selection |
 | Preloading | Current waveform and disabled play control | Stop or wait | Audio writes and acknowledged offsets |
-| Ready | Selected duration loaded, or the whole shorter clip | Play or reorder | Local control |
+| Ready | Three seconds loaded, or the whole shorter clip | Play or reorder | Continue preloading up to 30 seconds while waiting to start |
 | Playing or paused | Current waveform and transport controls | Play, pause or stop | Chunks with backpressure |
 | Disconnected | Playlist retained and reconnect button shown | Reconnect | Reopen the selected Bluetooth or USB device |
 | Help open | Product, replay testing, and setup instructions | Close the drawer | None |

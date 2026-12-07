@@ -7,16 +7,17 @@ export type PreparedAudio = {
   readonly session: number;
   readonly offset: number;
   readonly payload: number;
-  readonly prefillSeconds: number;
+  readonly preloadLimit: number;
   readonly sourceOffset: number;
 };
 
 async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: number,
-  signal: AbortSignal, update: (status: AudioStatus) => void): Promise<void> {
+  signal: AbortSignal, update: (status: AudioStatus) => void, keepLoading = () => true): Promise<number> {
   let offset = prepared.offset;
+  if (offset >= limit || !keepLoading()) return offset;
   const audio = new Uint8Array(pcm, prepared.sourceOffset);
   let status = await readAudio();
-  while (offset < limit) {
+  while (offset < limit && keepLoading()) {
     signal.throwIfAborted();
     if (status.session !== prepared.session || status.state === "failed" || status.state === "idle") {
       throw new ProtocolError(status.error || messages.errors.sessionStopped);
@@ -53,6 +54,7 @@ async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: n
     } while (true);
     update(status);
   }
+  return offset;
 }
 
 export async function prepare(pcm: ArrayBuffer, prefillSeconds: number, signal: AbortSignal,
@@ -75,14 +77,19 @@ export async function prepare(pcm: ArrayBuffer, prefillSeconds: number, signal: 
     session: status.session,
     offset: 0,
     payload: status.mtu === 0 ? usbPayloadBytes : Math.floor((Math.min(512, status.mtu - 3) - 8) / 2) * 2,
-    prefillSeconds,
+    preloadLimit: Math.min(total, status.capacity, 30 * status.sampleRate * 2),
     sourceOffset,
   };
   signal.throwIfAborted();
   update(status);
-  const preloaded = Math.min(total, status.prefill);
-  await transferUntil(pcm, prepared, preloaded, signal, update);
-  return { ...prepared, offset: preloaded };
+  const offset = await transferUntil(pcm, prepared, Math.min(total, status.prefill), signal, update);
+  return { ...prepared, offset };
+}
+
+export async function continuePreloading(pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,
+  update: (status: AudioStatus) => void, keepLoading: () => boolean): Promise<PreparedAudio> {
+  const offset = await transferUntil(pcm, prepared, prepared.preloadLimit, signal, update, keepLoading);
+  return { ...prepared, offset };
 }
 
 export async function play(pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,

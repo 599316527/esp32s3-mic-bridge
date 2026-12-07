@@ -44,12 +44,12 @@ warning; playback resumes automatically after the selected duration of audio loa
    button in the banner to reconnect over the selected connection.
    When changing modes, the microphone temporarily disconnects and returns at the new rate.
 4. Add local audio files and drag the handles to reorder them. The first track
-   preloads automatically. Use the settings menu to set the preload duration
-   or turn on playlist looping.
+   preloads automatically. Use the settings menu to turn on playlist looping.
 5. Select **BridgeMic-XXXX** with the matching suffix in the recording application.
-6. Click the play icon. Tracks play in order, with pause/resume controls. After a
-   selected audio prebuffer (3–30 seconds), playback advances on the
-   selected mode's sample rate whether or not the computer opens the USB microphone.
+6. Click the play icon once 3 seconds are loaded, or once the whole track is
+   loaded if it is shorter. While waiting to start, the page preloads up to 30
+   seconds. Tracks play in order at the selected mode's sample rate, with
+   pause and resume controls, whether or not the computer opens the USB microphone.
    USB audio reaches the computer while its host requests microphone packets.
    Keep the page open and the computer awake. Stop returns playback to the start of the list.
 
