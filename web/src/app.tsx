@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
+import { Toast } from "radix-ui";
 import {
   closestCenter, DndContext, KeyboardSensor, pointerWithin, PointerSensor, useSensor, useSensors,
 } from "@dnd-kit/core";
@@ -211,7 +212,7 @@ function App() {
   }
 
   return (
-    <>
+    <Toast.Provider label={messages.toastNotifications}>
       <input
         ref={filePicker} type="file" accept="audio/*" multiple hidden
         onChange={event => {
@@ -315,9 +316,6 @@ function App() {
         {state.error && <p className="feedback" role="alert">{state.error}</p>}
         {state.storageError && <p className="feedback" role="alert">{state.storageError}</p>}
         {loading && <span className="sr-only" role="status">{messages.preloading}</span>}
-        {playing && state.status?.state === "buffering" && state.status.underruns > 0 && (
-          <p className="feedback feedback-notice" role="status">{state.status.error}</p>
-        )}
         {state.tracks.length === 0 ? (
           <>
             <img className="state-illustration" src="/illustrations/empty-playlist.webp" width="264" height="176" alt="" />
@@ -347,7 +345,14 @@ function App() {
           </DndContext>
         )}
       </main>
-    </>
+      {playing && state.status?.state === "buffering" && state.status.underruns > 0 && (
+        <Toast.Root defaultOpen type="background"
+          className="pointer-events-auto rounded-lg border border-border bg-popover px-4 py-3 text-sm text-popover-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <Toast.Description>{messages.errors.underrun}</Toast.Description>
+        </Toast.Root>
+      )}
+      <Toast.Viewport label={`${messages.toastNotifications} ({hotkey})`} className="toast-viewport" />
+    </Toast.Provider>
   );
 }
 

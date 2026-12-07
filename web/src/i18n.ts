@@ -35,6 +35,7 @@ const en = {
   loop: "Loop playback",
   autoReconnect: "Auto reconnect",
   notificationPermission: "Notifications",
+  toastNotifications: "Notifications",
   notificationPermissionStatus: {
     default: "Not granted",
     granted: "Granted",
@@ -190,6 +191,7 @@ const zh: typeof en = {
   loop: "循环播放",
   autoReconnect: "自动重连",
   notificationPermission: "通知权限",
+  toastNotifications: "通知",
   notificationPermissionStatus: {
     default: "未授权",
     granted: "已授权",

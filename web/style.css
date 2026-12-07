@@ -373,7 +373,14 @@ button:not(:disabled) { cursor: pointer; }
 .waveform-loaded { fill: var(--waveform-loaded); }
 
 .feedback { margin-block-end: 12px; color: var(--error); font-size: 14px; overflow-wrap: anywhere; }
-.feedback-notice { color: var(--muted-ink); }
+.toast-viewport {
+  position: fixed;
+  inset-inline-end: var(--gutter);
+  inset-block-end: max(var(--gutter), env(safe-area-inset-bottom));
+  z-index: 40;
+  max-inline-size: min(360px, calc(100% - 2 * var(--gutter)));
+  pointer-events: none;
+}
 
 @media (max-width: 48rem) {
   :root { --gutter: 12px; --banner-height: 114px; }
