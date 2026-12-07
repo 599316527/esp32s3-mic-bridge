@@ -374,12 +374,16 @@ button:not(:disabled) { cursor: pointer; }
 
 .feedback { margin-block-end: 12px; color: var(--error); font-size: 14px; overflow-wrap: anywhere; }
 .toast-viewport {
-  position: fixed;
+  position: absolute;
   inset-inline-end: var(--gutter);
-  inset-block-end: max(var(--gutter), env(safe-area-inset-bottom));
-  z-index: 40;
+  inset-block-start: calc(100% + var(--gutter));
   max-inline-size: min(360px, calc(100% - 2 * var(--gutter)));
   pointer-events: none;
+}
+.toast-warning {
+  border-color: color-mix(in srgb, var(--amber) 65%, var(--line));
+  background: color-mix(in srgb, var(--amber) 16%, var(--surface));
+  color: var(--selected-ink);
 }
 
 @media (max-width: 48rem) {

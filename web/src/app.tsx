@@ -10,7 +10,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  IconBluetooth, IconBluetoothOff, IconBrandGithub, IconBroadcast, IconChevronDown, IconCircleArrowUp,
+  IconAlertTriangle, IconBluetooth, IconBluetoothOff, IconBrandGithub, IconBroadcast, IconChevronDown, IconCircleArrowUp,
   IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled, IconPlugOff,
   IconPlus, IconTrash, IconUsb,
 } from "@tabler/icons-react";
@@ -311,6 +311,7 @@ function App() {
             <SettingsButton state={state} />
           </div>
         </div>
+        <Toast.Viewport label={`${messages.toastNotifications} ({hotkey})`} className="toast-viewport" />
       </header>
       <main className={state.tracks.length ? "playlist-page" : "playlist-page is-empty"} aria-label={messages.playlist}>
         {state.error && <p className="feedback" role="alert">{state.error}</p>}
@@ -347,11 +348,11 @@ function App() {
       </main>
       {playing && state.status?.state === "buffering" && state.status.underruns > 0 && (
         <Toast.Root defaultOpen type="background"
-          className="pointer-events-auto rounded-lg border border-border bg-popover px-4 py-3 text-sm text-popover-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          className="toast-warning pointer-events-auto flex items-start gap-2 rounded-lg border px-4 py-3 text-sm shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <IconAlertTriangle size={20} className="shrink-0" aria-hidden="true" />
           <Toast.Description>{messages.errors.underrun}</Toast.Description>
         </Toast.Root>
       )}
-      <Toast.Viewport label={`${messages.toastNotifications} ({hotkey})`} className="toast-viewport" />
     </Toast.Provider>
   );
 }
