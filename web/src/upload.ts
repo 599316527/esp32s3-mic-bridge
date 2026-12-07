@@ -77,7 +77,7 @@ export async function prepare(pcm: ArrayBuffer, prefillSeconds: number, signal: 
     session: status.session,
     offset: 0,
     payload: status.mtu === 0 ? usbPayloadBytes : Math.floor((Math.min(512, status.mtu - 3) - 8) / 2) * 2,
-    preloadLimit: Math.min(total, status.capacity, 30 * status.sampleRate * 2),
+    preloadLimit: Math.min(total, status.capacity),
     sourceOffset,
   };
   signal.throwIfAborted();

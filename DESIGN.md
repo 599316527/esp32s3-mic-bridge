@@ -62,7 +62,7 @@ during preload and playback. Stop retains the playlist.
 | Firmware major mismatch | Incompatibility message with both versions | Use matching firmware and web app | Close the device connection before sending audio |
 | Playlist empty | Centered add button | Add files | Local file selection |
 | Preloading | Current waveform and disabled play control | Stop or wait | Audio writes and acknowledged offsets |
-| Ready | Three seconds loaded, or the whole shorter clip | Play or reorder | Continue preloading up to 30 seconds while waiting to start |
+| Ready | Three seconds loaded, or the whole shorter clip | Play or reorder | Continue preloading until the device buffer is full or the whole track is loaded |
 | Playing or paused | Current waveform and transport controls | Play, pause or stop | Chunks with backpressure |
 | Disconnected | Playlist retained and reconnect button shown | Reconnect | Reopen the selected Bluetooth or USB device |
 | Help open | Product, replay testing, and setup instructions | Close the drawer | None |
@@ -81,8 +81,8 @@ pauses the current track until the selected loading duration has loaded.
 ## Design state
 
 Audience: the person setting up and checking the MicBridge USB microphone.
-Journey: connect to MicBridge, choose an ordered playlist, set a loading duration
-between 3 and 30 seconds, wait for that audio to load, then monitor the current waveform and USB capture. On recovery,
+Journey: connect to MicBridge, choose an ordered playlist, wait for three seconds
+of audio to load or for the whole track if shorter, then monitor the current waveform and USB capture. On recovery,
 keep the error and next useful action beside playback status.
 Before captures: `build/qa/before-desktop.png`,
 `build/qa/before-step2-desktop.png`, `build/qa/before-mobile.png`, and
