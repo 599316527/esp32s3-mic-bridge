@@ -17,8 +17,8 @@ import { Button } from "./components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { FirmwareButton } from "./firmware-dialog";
-import { readBundledFirmwareVersion } from "./firmware-version";
-import { HelpDrawer } from "./help-drawer";
+import { readBundledFirmwareVersions, type FirmwareVersions } from "./firmware-version";
+import { HelpAccordion } from "./help-accordion";
 import { language, messages } from "./i18n";
 import { player } from "./player";
 import type { Track } from "./player";
@@ -104,15 +104,16 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
 function App() {
   const state = useSyncExternalStore(player.subscribe, player.snapshot);
   const [connectionTab, setConnectionTab] = useState<NonNullable<PlayerState["connectionKind"]>>("bluetooth");
-  const [bundledVersion, setBundledVersion] = useState<string | null>();
+  const [firmwareVersions, setFirmwareVersions] = useState<FirmwareVersions | null>();
+  const bundledVersion = firmwareVersions?.version;
   const filePicker = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const request = new AbortController();
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
-    void readBundledFirmwareVersion(signal).then(version => {
-      if (!request.signal.aborted) setBundledVersion(version);
+    void readBundledFirmwareVersions(signal).then(versions => {
+      if (!request.signal.aborted) setFirmwareVersions(versions);
     }, () => {
-      if (!request.signal.aborted) setBundledVersion(null);
+      if (!request.signal.aborted) setFirmwareVersions(null);
     });
     return () => request.abort();
   }, []);
@@ -140,13 +141,13 @@ function App() {
     return (
       <main className="connect-screen">
         <header className="connect-actions">
+          <FirmwareButton disabled={connecting} versions={firmwareVersions} />
           <Button asChild variant="ghost" className="min-h-11">
             <a href="https://github.com/599316527/esp32s3-mic-bridge/releases">
               <IconBrandGithub aria-hidden="true" />
               CLI
             </a>
           </Button>
-          <HelpDrawer />
         </header>
         <div className="connect-content">
           <Brand intro={messages.brandIntro} />
@@ -204,9 +205,7 @@ function App() {
           </Tabs>
           {connectionError && <p className="feedback" role="alert">{connectionError}</p>}
         </div>
-        <footer className="connect-footer">
-          <FirmwareButton disabled={connecting} version={bundledVersion} />
-        </footer>
+        <HelpAccordion />
       </main>
     );
   }

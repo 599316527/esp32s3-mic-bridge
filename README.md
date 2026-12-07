@@ -121,17 +121,16 @@ Run `pause`, `resume`, `stop`, or `status` from another shell during a stream.
 
 ## Build with Docker
 
-Requires a running Docker engine. The build script uses the official
-`espressif/idf:v5.5.1` image and targets `esp32s3`.
+Requires a running Docker engine. The build script uses `espressif/idf:v5.5.1`
+for ESP32-S3 and Pico SDK 2.2.0 for Raspberry Pi Pico.
 
 ```sh
 sh scripts/build.sh
 ```
 
-Firmware and flashing arguments are generated in `build/`. The build also
-packages the firmware for browser flashing in `web/dist/firmware.json`.
-The same build writes `web/dist/firmware-version.json` for the version shown
-on the page and checked during connection.
+Firmware is generated in `build/`. The build also packages
+`web/dist/firmware.json` for ESP32-S3 and `web/dist/micbridge-rp2040.uf2`
+for Raspberry Pi Pico. `web/dist/firmware-version.json` describes both images.
 
 ## Build and flash RP2040
 
@@ -153,14 +152,17 @@ development vendor ID (`cafe:4030`).
 
 ## Flash in the browser
 
-The bundled firmware targets ESP32-S3 N16R8 development boards with 16 MB of
-flash and 8 MB of PSRAM.
-
 Run `sh scripts/serve.sh` and open **http://localhost:18765** in desktop Chrome
-or Edge. Connect the board's COM Type-C port with a USB data cable. At the bottom
-of the MicBridge home screen, click **Flash firmware**, then **Select port and
-flash** and choose the board's serial port. Keep the cable connected until the
-page reports completion.
+or Edge. Click **Flash firmware** in the top-right corner of the MicBridge home screen.
+
+- **ESP32-S3 N16R8**. Connect the COM Type-C port with a USB data cable, choose
+  **ESP32-S3**, then choose the serial port under **Select port and flash**.
+- **Raspberry Pi Pico (RP2040)**. Hold **BOOTSEL** while connecting the USB data
+  cable. Choose **Raspberry Pi Pico**, click **Select Pico and flash**, then
+  select **RP2 Boot**. On Windows, direct WebUSB flashing requires WinUSB on
+  **RP2 Boot (Interface 1)**.
+
+Keep the cable connected until the page reports completion.
 
 ## Flash from macOS
 

@@ -11,18 +11,22 @@ docker run --rm \
     -w /web -u "$(id -u):$(id -g)" -e BUN_INSTALL_CACHE_DIR=/tmp/bun \
     oven/bun:1.3.5 sh -c 'bun install --frozen-lockfile && bun run build'
 
-exec docker run --rm \
+docker run --rm \
     --mount "type=bind,src=$project_dir,dst=/project" \
     -w /project \
     -u "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -e IDF_TARGET=esp32s3 \
-    espressif/idf:v5.5.1 sh -c '
-        set -eu
-        idf.py -D SDKCONFIG=/project/build/sdkconfig.ble "$@"
-        for action do
-            case "$action" in
-                build|all) exec python3 scripts/package-firmware.py ;;
-            esac
-        done
-    ' micbridge-build "$@"
+    espressif/idf:v5.5.1 idf.py -D SDKCONFIG=/project/build/sdkconfig.ble "$@"
+
+for action do
+    case "$action" in
+        build|all)
+            sh "$project_dir/scripts/build-rp2040.sh"
+            exec docker run --rm \
+                --mount "type=bind,src=$project_dir,dst=/project" \
+                -w /project -u "$(id -u):$(id -g)" --entrypoint python3 \
+                espressif/idf:v5.5.1 scripts/package-firmware.py
+            ;;
+    esac
+done

@@ -3,48 +3,57 @@ import { Dialog } from "radix-ui";
 import { useRef, useState } from "react";
 import { Button } from "./components/ui/button";
 import type { FlashProgress } from "./firmware";
+import { picoBootDevice, type FirmwareVersions } from "./firmware-version";
 import { messages } from "./i18n";
 
 type FlashState = { readonly phase: "idle" | "selecting" | "preparing" | "success" }
   | FlashProgress | { readonly phase: "error"; readonly message: string };
 
-export function FirmwareButton({ disabled, version }: {
+export function FirmwareButton({ disabled, versions }: {
   readonly disabled: boolean;
-  readonly version: string | null | undefined;
+  readonly versions: FirmwareVersions | null | undefined;
 }) {
   const [state, setState] = useState<FlashState>({ phase: "idle" });
   const [open, setOpen] = useState(false);
+  const [board, setBoard] = useState<"esp32" | "pico">("esp32");
   const pending = useRef(false);
   const serial = window.isSecureContext ? navigator.serial : undefined;
+  const usb = window.isSecureContext ? navigator.usb : undefined;
+  const pico = board === "pico";
+  const supported = pico ? Boolean(usb) : Boolean(serial);
   const busy = state.phase !== "idle" && state.phase !== "success" && state.phase !== "error";
-  const versionLabel = version ? messages.flash.version(version) :
-    version === null ? messages.flash.versionUnavailable : messages.flash.versionLoading;
+  const version = pico ? versions?.pico?.version : versions?.version;
+  const bundledVersionLabel = versions === undefined ? messages.flash.versionLoading :
+    versions === null ? messages.flash.versionUnavailable : `v${versions.version}`;
 
   async function start(): Promise<void> {
-    if (disabled || !serial || !version || pending.current) return;
+    if (disabled || !supported || !versions || !version || pending.current) return;
     pending.current = true;
     setState({ phase: "selecting" });
     let port: SerialPort | undefined;
+    let device: USBDevice | undefined;
     let firmware: typeof import("./firmware") | undefined;
     const preventClose = (event: BeforeUnloadEvent) => event.preventDefault();
     try {
-      port = await serial.requestPort();
+      if (pico) device = await usb?.requestDevice({ filters: [picoBootDevice] });
+      else port = await serial?.requestPort();
       window.addEventListener("beforeunload", preventClose);
       setState({ phase: "preparing" });
       const moduleUrl = new URL("./firmware.js", import.meta.url);
       const module: typeof import("./firmware") = await import(moduleUrl.href);
       firmware = module;
-      await module.flashFirmware(port, version, setState);
+      if (device && versions.pico) await module.flashPicoFirmware(device, versions.pico, setState);
+      if (port) await module.flashFirmware(port, versions.version, setState);
       setState({ phase: "success" });
     } catch (error) {
-      if (!port && error instanceof DOMException && error.name === "NotFoundError") {
+      if (!port && !device && error instanceof DOMException && error.name === "NotFoundError") {
         setState({ phase: "idle" });
-      } else if (firmware && error instanceof firmware.FirmwareError) {
+      } else if (firmware && error instanceof firmware.FlashError) {
         if (error.cause !== undefined) console.warn(error);
         setState({ phase: "error", message: error.message });
       } else {
         console.warn(error);
-        const message = !port ? messages.flash.portSelectionFailed :
+        const message = !port && !device ? (pico ? messages.flash.picoSelectionFailed : messages.flash.portSelectionFailed) :
           !firmware ? messages.flash.moduleLoadFailed : messages.flash.writeFailed;
         setState({ phase: "error", message });
       }
@@ -61,12 +70,12 @@ export function FirmwareButton({ disabled, version }: {
       setOpen(next);
     }}>
       <Dialog.Trigger asChild>
-        <Button type="button" variant="ghost" size="lg" className="min-h-11"
-          disabled={disabled} aria-describedby="bundled-firmware-version">
+        <Button type="button" variant="ghost" size="lg" className="h-auto min-h-11 min-w-0 shrink"
+          disabled={disabled}>
           <IconDeviceUsb aria-hidden="true" />{messages.flash.title}
+          <span className="firmware-version-badge" role="status">{bundledVersionLabel}</span>
         </Button>
       </Dialog.Trigger>
-      <span id="bundled-firmware-version" className="text-sm text-muted-foreground" role="status">{versionLabel}</span>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
         <Dialog.Content
@@ -75,14 +84,27 @@ export function FirmwareButton({ disabled, version }: {
           onInteractOutside={event => { if (pending.current) event.preventDefault(); }}
         >
           <Dialog.Title className="text-2xl font-semibold sm:text-3xl">{messages.flash.title}</Dialog.Title>
-          <p className="mt-2 text-sm font-medium" role="status">{versionLabel}</p>
-          <Dialog.Description className="mt-4 text-sm leading-relaxed text-muted-foreground sm:text-base">
-            {messages.flash.board} {serial ? messages.flash.cable : messages.flash.browser}
-          </Dialog.Description>
-          <img className="connection-illustration mx-auto mt-6 block sm:mt-8" src="/illustrations/firmware-flash.webp"
-            width="2172" height="724" alt={messages.flash.illustrationAlt} />
+          <label className="mt-5 block" htmlFor="firmware-board">
+            <select id="firmware-board" className="min-h-11 w-full rounded-lg border border-border bg-background px-3 text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              value={board} disabled={busy} onChange={event => {
+            setBoard(event.currentTarget.value === "pico" ? "pico" : "esp32");
+            setState({ phase: "idle" });
+          }}>
+              <option value="esp32">{messages.flash.esp32BoardOption}</option>
+              <option value="pico">{messages.flash.picoBoardOption}</option>
+            </select>
+          </label>
+          <div className="mt-4">
+              <Dialog.Description className="mt-4 text-sm leading-relaxed text-muted-foreground sm:text-base">
+                {pico ? `${messages.flash.picoBootsel}${usb ? "" : ` ${messages.flash.picoBrowser}`}` :
+                  serial ? messages.flash.cable : messages.flash.browser}
+              </Dialog.Description>
+              {!pico && <img className="connection-illustration mx-auto mt-6 block sm:mt-8" src="/illustrations/firmware-flash.webp"
+                width="2172" height="724" alt={messages.flash.illustrationAlt} />}
+          </div>
           <p className="text-sm not-empty:mt-2" role="status">
-            {state.phase === "error" ? "" : messages.flash.status[state.phase]}{state.phase === "writing" && ` ${state.percent}%`}
+            {state.phase === "error" ? "" : state.phase === "selecting" && pico ? messages.flash.picoSelecting :
+              messages.flash.status[state.phase]}{state.phase === "writing" && ` ${state.percent}%`}
           </p>
           {state.phase === "error" && (
             <p className="mt-2 text-sm break-words text-destructive" role="alert">{messages.flash.failed} {state.message}</p>
@@ -94,9 +116,9 @@ export function FirmwareButton({ disabled, version }: {
             <Dialog.Close asChild>
               <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>{messages.flash.close}</Button>
             </Dialog.Close>
-            {serial && state.phase !== "success" && (
+            {supported && state.phase !== "success" && (
               <Button type="button" className="min-h-11" disabled={busy || !version} onClick={() => void start()}>
-                {state.phase === "error" ? messages.flash.retry : messages.flash.choose}
+                {state.phase === "error" ? messages.flash.retry : pico ? messages.flash.picoChoose : messages.flash.choose}
               </Button>
             )}
           </div>

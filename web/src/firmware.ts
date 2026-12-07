@@ -4,6 +4,10 @@ import { ESPRESSIF_VID, ESPLoader, Transport, USB_JTAG_SERIAL_PID } from "esptoo
 import { z } from "zod";
 import { firmwareVersionSchema } from "./firmware-version";
 import { messages } from "./i18n";
+import { LocalizedError } from "./ui-error";
+
+export { flashPicoFirmware } from "./firmware-pico";
+export { LocalizedError as FlashError } from "./ui-error";
 
 const firmwareSchema = z.object({
   version: firmwareVersionSchema,
@@ -17,7 +21,7 @@ const firmwareSchema = z.object({
   })).length(3),
 });
 
-export class FirmwareError extends Error {}
+export class FirmwareError extends LocalizedError {}
 
 async function restartBoard(transport: Transport): Promise<void> {
   await transport.setSignals(false, true);

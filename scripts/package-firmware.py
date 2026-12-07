@@ -1,5 +1,6 @@
 import json
 from base64 import b64encode
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,10 +22,21 @@ firmware = {
     "parts": parts,
 }
 output = Path("web/dist/firmware.json")
+pico_build = build / "rp2040/pico"
+pico = (pico_build / "micbridge_rp2040.uf2").read_bytes()
+pico_version = next(
+    line.split("=", 1)[1]
+    for line in (pico_build / "CMakeCache.txt").read_text().splitlines()
+    if line.startswith("CMAKE_PROJECT_VERSION:STATIC=")
+)
 with TemporaryDirectory(dir=output.parent) as directory:
     packaged = Path(directory) / output.name
     packaged.write_text(json.dumps(firmware, separators=(",", ":")))
     packaged.replace(output)
+    uf2 = Path(directory) / "micbridge-rp2040.uf2"
+    uf2.write_bytes(pico)
+    uf2.replace(output.with_name(uf2.name))
     metadata = Path(directory) / "firmware-version.json"
-    metadata.write_text(json.dumps({"version": version}, separators=(",", ":")))
+    versions = {"version": version, "pico": {"version": pico_version, "sha256": sha256(pico).hexdigest()}}
+    metadata.write_text(json.dumps(versions, separators=(",", ":")))
     metadata.replace(output.with_name(metadata.name))
