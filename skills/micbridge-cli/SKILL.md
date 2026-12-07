@@ -22,7 +22,7 @@ MicBridge 将电脑上的音频送到开发板，再从开发板的原生 USB �
 
 | 链路 | 接线和用途 | 文件采样率 | `DEVICE ID` |
 | --- | --- | --- | --- |
-| `usb` | 推流和录音在同一台电脑。把开发板标有 USB 的 Type-C 口接到电脑 | 48 kHz | 完整 USB 序列号 |
+| `usb` | 推流和录音在同一台电脑。用 USB 数据线连接开发板 | ESP32-S3 为 48 kHz，RP2040 为 16 kHz | 完整 USB 序列号 |
 | `bt` | 电脑通过 BLE 推流。把开发板标有 USB 的 Type-C 口接到录音设备 | 16 kHz | macOS 上是 UUID，Windows 上是蓝牙地址 |
 
 先运行 `micbridge devices usb` 或 `micbridge devices bt`，从对应结果的 `DEVICE ID` 列取值。`micbridge devices` 扫描两种链路。
@@ -40,7 +40,7 @@ ffmpeg -i "input.mp3" -ac 1 -ar 48000 -c:a pcm_s16le "audio-48k.wav"
 ffmpeg -i "input.mp3" -ac 1 -ar 16000 -c:a pcm_s16le "audio-16k.wav"
 ```
 
-连接 USB 后运行 `micbridge stream "audio-48k.wav" --preload 3`。通过 BLE 连接时使用 `audio-16k.wav`。`push` 是 `stream` 的别名。预加载默认 3 秒，可设 3–30 秒。推流命令持续到设备处理结束，可在另一个终端执行：
+连接后用 `micbridge status` 查看采样率。ESP32-S3 通过 USB 连接时运行 `micbridge stream "audio-48k.wav" --preload 3`，RP2040 或 BLE 连接使用 `audio-16k.wav`。`push` 是 `stream` 的别名。预加载默认 3 秒，可设 3–30 秒，RP2040 最多预加载 6 秒。推流命令持续到设备处理结束，可在另一个终端执行：
 
 | 命令 | 作用 |
 | --- | --- |
@@ -51,6 +51,6 @@ ffmpeg -i "input.mp3" -ac 1 -ar 16000 -c:a pcm_s16le "audio-16k.wav"
 
 ## 常见问题
 
-- USB 列表为空时，检查数据线是否接到开发板标有 USB 的 Type-C 口。COM 口用于串口烧录和日志。
+- USB 列表为空时，检查 USB 线是否支持数据传输。ESP32-S3 需要接标有 USB 的接口，COM 口用于烧录和日志。
 - 连接被占用时，按实际情况释放浏览器里的设备连接，或用 `micbridge disconnect` 释放 CLI 的活动连接后重试。macOS 蓝牙扫描被拒绝时，检查终端的蓝牙权限。
 - `USB capture false` 表示录音端当前未采集。用 `status` 中的状态和已输出字节数判断推流进度，录音端则在应用中选择 `BridgeMic-XXXX`。

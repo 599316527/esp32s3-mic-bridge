@@ -16,8 +16,13 @@ static tusb_desc_device_t device = {
     .bDeviceSubClass = MISC_SUBCLASS_COMMON,
     .bDeviceProtocol = MISC_PROTOCOL_IAD,
     .bMaxPacketSize0 = 64,
+#ifdef MICBRIDGE_RP2040
+    .idVendor = 0xcafe,
+    .idProduct = 0x4030,
+#else
     .idVendor = 0x303a,
     .idProduct = 0x4001,
+#endif
     .iManufacturer = 1,
     .iProduct = 2,
     .iSerialNumber = 3,

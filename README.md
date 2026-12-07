@@ -1,12 +1,19 @@
-# MicBridge · ESP32-S3 USB Audio Device
+# MicBridge · USB Audio Bridge
 
 MicBridge is an open-source hardware audio bridge that appears as a USB
 microphone to a phone or computer. It feeds dumped audio as-is into a recording
 app for replay tests, avoiding the voices and room noise a phone can pick up
 when recording from computer speakers. Flash the MicBridge firmware onto a
-[YD-ESP32-S3](https://github.com/vcc-gnd/YD-ESP32-S3/tree/main) development board,
-connect the board's USB port to the recording device with a USB data cable,
-then use the web app to stream audio to MicBridge over Bluetooth or USB.
+[YD-ESP32-S3](https://github.com/vcc-gnd/YD-ESP32-S3/tree/main) or a Raspberry Pi
+Pico (RP2040), connect the board to the recording device with a USB data cable,
+then use the web app to stream audio to MicBridge.
+
+| Board | Control connection | USB microphone output |
+| --- | --- | --- |
+| ESP32-S3 | USB or Bluetooth LE | 48 kHz over USB, 16 kHz over Bluetooth, mono |
+| RP2040 | USB | 16 kHz mono |
+
+### ESP32-S3 hardware
 
 Bluetooth uses `MicBridge-XXXX` and USB
 audio uses `BridgeMic-XXXX`. Both names end in the last four characters of the
@@ -32,15 +39,16 @@ warning; playback resumes automatically after the selected duration of audio loa
 
 ## Use
 
-1. Keep COM connected for power/flashing/logs; connect the native USB port to the
-   computer running the recording application.
+1. Connect the board's USB data port to the computer running the recording
+   application. On ESP32-S3, use the COM port for flashing and logs.
 2. Build the project, run `sh scripts/serve.sh`, and open
-   **http://localhost:18765** in desktop Chrome or Edge. Flash the board
-   from **Flash firmware** on the home screen or use the command line below.
+   **http://localhost:18765** in desktop Chrome or Edge. To flash the board,
+   use [the RP2040 instructions](#build-and-flash-rp2040) or the ESP32-S3
+   **Flash firmware** button on the home screen.
 3. Choose **Connect via USB** if the browser and recording app are on the same computer.
    Use a data cable on the board's **USB** port. The browser sends audio and the
-   recording app receives it through the same cable at 48 kHz. Choose **Connect via Bluetooth** and select
-   **MicBridge-XXXX** when the browser is on a separate device. Use the device
+   recording app receives it through the same cable. On ESP32-S3, choose
+   **Connect via Bluetooth** and select **MicBridge-XXXX** when the browser is on a separate device. Use the device
    button in the banner to reconnect over the selected connection.
    When changing modes, the microphone temporarily disconnects and returns at the new rate.
 4. Add local audio files and drag the handles to reorder them. The first track
@@ -48,18 +56,19 @@ warning; playback resumes automatically after the selected duration of audio loa
 5. Select **BridgeMic-XXXX** with the matching suffix in the recording application.
 6. Click the play icon once 3 seconds are loaded, or once the whole track is
    loaded if it is shorter. While waiting to start, the page preloads up to 30
-   seconds. Tracks play in order at the selected mode's sample rate, with
+   seconds on ESP32-S3 and 6 seconds on RP2040. Tracks play in order at the selected mode's sample rate, with
    pause and resume controls, whether or not the computer opens the USB microphone.
    USB audio reaches the computer while its host requests microphone packets.
    Keep the page open and the computer awake. Stop returns playback to the start of the list.
 
-The board uses a custom GATT service. Pairing through the OS Bluetooth speaker
+The ESP32-S3 uses a custom GATT service. Pairing through the OS Bluetooth speaker
 settings is unnecessary. The page requires localhost or HTTPS and either WebUSB
 or Web Bluetooth. The firmware accepts one playback session at a time.
-The USB input stays silent outside playback. Audio is stored only in the 4 MB
-PSRAM ring; files larger than the ring are supported by continuous flow control.
-Bluetooth mode needs 32,000 payload bytes/s and USB mode needs 96,000 payload
-bytes/s. The browser resamples to the mode's rate and averages stereo to mono.
+The USB input stays silent outside playback. The audio ring buffer uses 4 MB of
+PSRAM on ESP32-S3 and 192,000 bytes of RAM on RP2040. Files larger than the ring
+are supported by continuous flow control. A 16 kHz stream needs 32,000 payload
+bytes/s and a 48 kHz stream needs 96,000 payload bytes/s. The browser resamples
+to the device's rate and averages stereo to mono.
 The Mac keeps its existing network; firmware does not enable Wi-Fi.
 
 ## CLI for macOS and Windows
@@ -89,7 +98,7 @@ Copy `build/micbridge.exe` to Windows and run it from PowerShell:
 .\micbridge.exe disconnect
 ```
 
-Use the board's USB Type-C port for data. Windows uses the firmware's
+Use the board's USB data port. Windows uses the firmware's
 WinUSB interface for USB and the system Bluetooth LE adapter for Bluetooth.
 
 For Bluetooth LE, run `micbridge devices bt`, then `micbridge pair bt
@@ -104,9 +113,10 @@ The CLI holds one connection in a background process until you run
 specific active device. With USB, release the device in the browser first so
 the CLI can claim the data interface.
 
-`stream` (alias `push`) accepts mono PCM16 WAV at 48 kHz over USB or 16 kHz
-over Bluetooth. It starts audio output after preloading and runs until the
-device finishes. Use `--preload 3` to set the preload duration (3–30 seconds).
+`stream` (alias `push`) accepts mono PCM16 WAV at the connected device's sample
+rate. Use a 16 kHz WAV for RP2040 and run `micbridge status` to check the rate.
+Streaming starts after preloading and runs until the device finishes. Use
+`--preload 3` to set the preload duration (3–30 seconds, capped at 6 on RP2040).
 Run `pause`, `resume`, `stop`, or `status` from another shell during a stream.
 
 ## Build with Docker
@@ -122,6 +132,24 @@ Firmware and flashing arguments are generated in `build/`. The build also
 packages the firmware for browser flashing in `web/dist/firmware.json`.
 The same build writes `web/dist/firmware-version.json` for the version shown
 on the page and checked during connection.
+
+## Build and flash RP2040
+
+```sh
+sh scripts/build-rp2040.sh
+```
+
+The Docker build uses Pico SDK 2.2.0 and produces
+`build/rp2040/pico/micbridge_rp2040.uf2` for Raspberry Pi Pico. For another
+RP2040 board supported by the Pico SDK, pass its board name as the script's
+first argument.
+
+Hold **BOOTSEL** while plugging the board into the computer. Copy the UF2 file
+to the **RPI-RP2** drive, or use `picotool load -v -x
+build/rp2040/pico/micbridge_rp2040.uf2` from the command line in BOOTSEL mode.
+After the board restarts, choose **Connect via USB** in the web app and select
+**BridgeMic-XXXX** as the recording input. The USB interface uses TinyUSB's
+development vendor ID (`cafe:4030`).
 
 ## Flash in the browser
 
@@ -226,7 +254,8 @@ On the same composite device as the UAC2 microphone, claim the vendor-specific
 interface (class `ff`, subclass `42`, protocol `01`, hex). On that interface,
 vendor control request `0x40` (IN) reads status version 6. The status uses the
 same layout with the current microphone sample rate at offset 36, where BLE
-reports MTU. Request `0x43` (OUT, no payload) selects 48 kHz mode while idle.
+reports MTU. On ESP32-S3, request `0x43` (OUT, no payload) selects 48 kHz mode
+while idle. The RP2040 reports a fixed 16 kHz rate.
 Request `0x44` (IN, up to 32 bytes) reads the firmware version as UTF-8.
 If the rate changes, reopen the device with the same serial number after it
 enumerates again. Request `0x41` (OUT) writes the same 5-byte command. Check

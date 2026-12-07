@@ -1,6 +1,8 @@
 #include <string.h>
 #include "audio_protocol.h"
+#ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
+#endif
 #include "tusb.h"
 #include "usb_audio_link.h"
 
@@ -61,7 +63,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
     case USB_AUDIO_VERSION_REQUEST: {
         if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
         if (stage != CONTROL_STAGE_SETUP) return true;
+#ifdef MICBRIDGE_RP2040
+        const char *version = MICBRIDGE_FIRMWARE_VERSION;
+#else
         const char *version = esp_app_get_description()->version;
+#endif
         return tud_control_xfer(rhport, request, (void *)version, strlen(version));
     }
     case USB_AUDIO_COMMAND_REQUEST:
@@ -75,12 +81,14 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
             last_result = audio_stream_command(AUDIO_SOURCE_USB, command[0], audio_protocol_read32(command + 1));
         }
         return true;
+#ifdef ESP_PLATFORM
     case USB_AUDIO_SELECT_REQUEST:
         if (request->bmRequestType != 0x41 || request->wIndex != USB_AUDIO_LINK_INTERFACE ||
             request->wLength != 0) return false;
         if (stage != CONTROL_STAGE_SETUP) return true;
         if (audio_stream_select_source(AUDIO_SOURCE_USB) != STREAM_OK) return false;
         return tud_control_status(rhport, request);
+#endif
     default:
         return false;
     }

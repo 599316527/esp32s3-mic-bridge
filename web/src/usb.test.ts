@@ -1,17 +1,22 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { connect, ProtocolError, readAudio } from "./api";
+import { messages } from "./i18n";
 import { prepare } from "./upload";
 
-test("a USB preload delivers the complete PCM, including a short final payload, and can reconnect", async () => {
+test.each([
+  { board: "ESP32-S3", vendorId: 0x303a, productId: 0x4001, rate: 48000, capacity: 4194304 },
+  { board: "RP2040", vendorId: 0xcafe, productId: 0x4030, rate: 16000, capacity: 192000 },
+])("$board USB preloads the complete PCM and reconnects at $rate Hz", async ({ vendorId, productId, rate, capacity }) => {
   const samples = Uint8Array.from({ length: 5300 }, (_, index) => index % 251);
   const received = new Uint8Array(samples.byteLength);
   let offset = 0;
   let total = 0;
   let claimed = false;
   let switched = false;
+  let slowFirmwareRead = false;
   let reportedVersion: string | undefined = "0.1.10";
   const link = {
-    vendorId: 0x303a, productId: 0x4001, serialNumber: "DEADBEEF1234", deviceVersionSubminor: 5,
+    vendorId, productId, serialNumber: "DEADBEEF1234", deviceVersionSubminor: 5,
     configuration: { interfaces: [
       { interfaceNumber: 0, alternate: { interfaceClass: 1 } },
       { interfaceNumber: 2, alternate: { interfaceClass: 255, interfaceSubclass: 66, interfaceProtocol: 1,
@@ -24,6 +29,7 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
     controlTransferIn: async (request: USBControlTransferParameters) => {
       if (!claimed || request.index !== 2) return { status: "stall" };
       if (request.request === 0x44 && reportedVersion) {
+        if (slowFirmwareRead) await new Promise(resolve => setTimeout(resolve, 50));
         return { status: "ok", data: new DataView(new TextEncoder().encode(reportedVersion).buffer) };
       }
       if (request.request !== 0x40) return { status: "stall" };
@@ -34,9 +40,9 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
       data.setUint32(8, total, true);
       data.setUint32(12, offset, true);
       data.setUint32(20, offset, true);
-      data.setUint32(24, 4194304, true);
-      data.setUint32(28, 288000, true);
-      data.setUint16(36, 48000, true);
+      data.setUint32(24, capacity, true);
+      data.setUint32(28, rate * 2 * 3, true);
+      data.setUint16(36, rate, true);
       data.setUint8(39, 1);
       return { status: "ok", data };
     },
@@ -56,7 +62,7 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
       return { status: "ok", bytesWritten: frame.byteLength };
     },
   };
-  const original = {
+  const original = rate === 16000 ? link : {
     ...link, deviceVersionSubminor: 4,
     controlTransferIn: async (request: USBControlTransferParameters) => {
       const result = await link.controlTransferIn(request);
@@ -71,8 +77,9 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
   };
   let selected = false;
   const usb = Object.assign(new EventTarget(), {
-    requestDevice: async () => {
+    requestDevice: async ({ filters }: USBDeviceRequestOptions) => {
       if (selected) throw new Error("Unexpected device chooser during reconnect");
+      expect(filters).toContainEqual({ vendorId, productId, classCode: 0xff, subclassCode: 0x42, protocolCode: 1 });
       selected = true;
       return original;
     },
@@ -85,8 +92,25 @@ test("a USB preload delivers the complete PCM, including a short final payload, 
     await expect(connect("usb", () => {}, "1.0.0")).rejects.toThrow(ProtocolError);
     expect(switched).toBe(false);
     expect(original.opened).toBe(false);
+    if (rate === 16000) {
+      const nativeTimeout = globalThis.setTimeout;
+      const timer = spyOn(globalThis, "setTimeout").mockImplementation(new Proxy(nativeTimeout, {
+        apply(target, thisArg, [callback, delay, ...args]) {
+          return Reflect.apply(target, thisArg, [callback, delay === 15000 ? 5 : delay, ...args]);
+        },
+      }));
+      slowFirmwareRead = true;
+      try {
+        await expect(connect("usb", () => {}, "0.2.0")).rejects.toThrow(messages.errors.usbTimeout);
+        expect(link.opened).toBe(false);
+      } finally {
+        slowFirmwareRead = false;
+        timer.mockRestore();
+      }
+    }
     const connected = await connect("usb", () => { disconnected = true; }, "0.2.0");
-    expect(connected.sampleRate).toBe(48000);
+    expect(connected.sampleRate).toBe(rate);
+    expect(switched).toBe(rate === 48000);
     expect(connected.firmwareVersion).toBe("0.1.10");
     await prepare(samples.buffer, 3, new AbortController().signal, () => {});
     expect(received).toEqual(samples);

@@ -25,6 +25,7 @@ var (
 type usbDevice struct {
 	target
 	path string
+	rate uint16
 }
 
 type deviceInterfaceData struct {
@@ -64,12 +65,12 @@ func listUSB() ([]usbDevice, error) {
 		if err != nil {
 			return nil, err
 		}
-		id, err := usbSerial(instance)
+		id, rate, err := usbSerial(instance)
 		if err != nil {
 			return nil, err
 		}
 		devices = append(devices, usbDevice{
-			target: target{Transport: usb, ID: id, Name: "BridgeMic-" + id[len(id)-4:]}, path: path,
+			target: target{Transport: usb, ID: id, Name: "BridgeMic-" + id[len(id)-4:]}, path: path, rate: rate,
 		})
 	}
 }
@@ -94,21 +95,26 @@ func readUSBInterface(set windows.DevInfo, iface *deviceInterfaceData) (string, 
 	return windows.UTF16ToString(buf[2:]), info.instance, nil
 }
 
-func usbSerial(instance windows.DEVINST) (string, error) {
+func usbSerial(instance windows.DEVINST) (string, uint16, error) {
 	var parent windows.DEVINST
 	code, _, _ := getParent.Call(uintptr(unsafe.Pointer(&parent)), uintptr(instance), 0)
 	if code != 0 {
-		return "", fmt.Errorf("find the MicBridge USB composite device: %w", windows.CONFIGRET(code))
+		return "", 0, fmt.Errorf("find the MicBridge USB composite device: %w", windows.CONFIGRET(code))
 	}
 	var buf [windows.MAX_DEVICE_ID_LEN]uint16
 	code, _, _ = getDeviceID.Call(uintptr(parent), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
 	if code != 0 {
-		return "", fmt.Errorf("read MicBridge USB device ID: %w", windows.CONFIGRET(code))
+		return "", 0, fmt.Errorf("read MicBridge USB device ID: %w", windows.CONFIGRET(code))
 	}
 	instanceID := strings.ToUpper(windows.UTF16ToString(buf[:]))
 	id, ok := strings.CutPrefix(instanceID, `USB\VID_303A&PID_4001\`)
-	if !ok || !usbID.MatchString(id) {
-		return "", fmt.Errorf("unexpected MicBridge USB device ID %q", instanceID)
+	rate := uint16(48000)
+	if !ok {
+		id, ok = strings.CutPrefix(instanceID, `USB\VID_CAFE&PID_4030\`)
+		rate = 16000
 	}
-	return id, nil
+	if !ok || !usbID.MatchString(id) {
+		return "", 0, fmt.Errorf("unexpected MicBridge USB device ID %q", instanceID)
+	}
+	return id, rate, nil
 }

@@ -1,9 +1,11 @@
 #pragma once
 
-#include "esp_err.h"
 #include "stream_core.h"
 
+#ifdef ESP_PLATFORM
+#include "esp_err.h"
 esp_err_t audio_stream_init(void);
+#endif
 typedef enum { AUDIO_SOURCE_BLE, AUDIO_SOURCE_USB } audio_source_t;
 
 stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument);

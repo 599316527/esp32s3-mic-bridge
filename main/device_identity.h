@@ -1,12 +1,13 @@
 #pragma once
 
-#include "esp_err.h"
-
 typedef struct {
     char serial[13];
     char bluetooth_name[sizeof("MicBridge-0000")];
     char microphone_name[sizeof("BridgeMic-0000")];
 } device_identity_t;
 
+#ifdef ESP_PLATFORM
+#include "esp_err.h"
 esp_err_t device_identity_init(void);
+#endif
 const device_identity_t *device_identity(void);

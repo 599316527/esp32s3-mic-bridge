@@ -17,9 +17,13 @@ import (
 type usbDevice struct {
 	target
 	registryID C.uint64_t
+	rate       uint16
 }
 
-type usbLink struct{ handle C.bridge_usb_link }
+type usbLink struct {
+	handle C.bridge_usb_link
+	rate   uint16
+}
 
 type usbError C.IOReturn
 
@@ -42,6 +46,7 @@ func listUSB() ([]usbDevice, error) {
 		devices = append(devices, usbDevice{
 			target:     target{Transport: usb, ID: C.GoString(&entry.serial[0]), Name: C.GoString(&entry.name[0])},
 			registryID: entry.registry_id,
+			rate:       uint16(entry.sample_rate),
 		})
 	}
 	return devices, nil
@@ -54,7 +59,7 @@ func openUSB(id string) (usbSession, error) {
 	}
 	for _, device := range devices {
 		if device.ID == id {
-			link := new(usbLink)
+			link := &usbLink{rate: device.rate}
 			if code := C.bridge_usb_open(device.registryID, &link.handle); code != 0 {
 				return nil, fmt.Errorf("claim MicBridge USB interface: %w", usbError(code))
 			}
@@ -63,6 +68,8 @@ func openUSB(id string) (usbSession, error) {
 	}
 	return nil, fmt.Errorf("USB device %s: %w", id, errDeviceMissing)
 }
+
+func (l *usbLink) preferredRate() uint16 { return l.rate }
 
 func (l *usbLink) selectMode() error {
 	_, err := l.control(0x41, 0x43, nil)

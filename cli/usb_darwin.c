@@ -39,14 +39,18 @@ int bridge_usb_next(io_iterator_t iterator, bridge_usb_device *device)
 {
     io_service_t service;
     while ((service = IOIteratorNext(iterator))) {
-        bool matches = property_is(service, CFSTR("idVendor"), 0x303a) &&
-            property_is(service, CFSTR("idProduct"), 0x4001) &&
+        const bool esp32 = property_is(service, CFSTR("idVendor"), 0x303a) &&
+            property_is(service, CFSTR("idProduct"), 0x4001);
+        const bool rp2040 = property_is(service, CFSTR("idVendor"), 0xcafe) &&
+            property_is(service, CFSTR("idProduct"), 0x4030);
+        bool matches = (esp32 || rp2040) &&
             property_is(service, CFSTR("bInterfaceClass"), 0xff) &&
             property_is(service, CFSTR("bInterfaceSubClass"), 0x42) &&
             property_is(service, CFSTR("bInterfaceProtocol"), 1) &&
             property_string(service, CFSTR("USB Serial Number"), device->serial, sizeof(device->serial)) &&
             IORegistryEntryGetRegistryEntryID(service, &device->registry_id) == kIOReturnSuccess;
         if (matches) {
+            device->sample_rate = rp2040 ? 16000 : 48000;
             device->name[0] = '\0';
             property_string(service, CFSTR("USB Product Name"), device->name, sizeof(device->name));
         }

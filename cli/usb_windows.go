@@ -24,6 +24,7 @@ type usbLink struct {
 	file            windows.Handle
 	interfaceHandle uintptr
 	number          byte
+	rate            uint16
 }
 
 func openUSB(id string) (usbSession, error) {
@@ -33,13 +34,13 @@ func openUSB(id string) (usbSession, error) {
 	}
 	for _, d := range devices {
 		if d.ID == id {
-			return openWinUSB(d.path)
+			return openWinUSB(d.path, d.rate)
 		}
 	}
 	return nil, fmt.Errorf("USB device %s: %w", id, errDeviceMissing)
 }
 
-func openWinUSB(path string) (*usbLink, error) {
+func openWinUSB(path string, rate uint16) (*usbLink, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -56,7 +57,7 @@ func openWinUSB(path string) (*usbLink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open MicBridge WinUSB interface: %w", err)
 	}
-	l := &usbLink{file: file}
+	l := &usbLink{file: file, rate: rate}
 	ok, _, err := winUSBInitialize.Call(uintptr(file), uintptr(unsafe.Pointer(&l.interfaceHandle)))
 	if ok == 0 {
 		windows.CloseHandle(file)
@@ -93,6 +94,8 @@ func (l *usbLink) control(kind, request byte, data []byte) (int, error) {
 	}
 	return int(actual), nil
 }
+
+func (l *usbLink) preferredRate() uint16 { return l.rate }
 
 func (l *usbLink) selectMode() error {
 	_, err := l.control(0x41, 0x43, nil)

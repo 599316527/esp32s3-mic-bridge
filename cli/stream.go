@@ -17,11 +17,7 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32) (audio
 		return audioStatus{}, fmt.Errorf("open WAV: %w", err)
 	}
 	defer file.Close()
-	rate := uint16(16000)
-	if d.Transport == usb {
-		rate = 48000
-	}
-	total, err := seekPCM(file, rate)
+	total, err := seekPCM(file, d.sampleRate)
 	if err != nil {
 		return audioStatus{}, err
 	}

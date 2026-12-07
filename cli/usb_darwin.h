@@ -4,6 +4,7 @@
 
 typedef struct {
     uint64_t registry_id;
+    uint16_t sample_rate;
     char serial[64];
     char name[96];
 } bridge_usb_device;

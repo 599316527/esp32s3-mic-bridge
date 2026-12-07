@@ -32,6 +32,7 @@ type daemon struct {
 	target
 	link
 	firmware      string
+	sampleRate    uint16
 	mu            sync.Mutex
 	streamActive  bool
 	playRequested bool
@@ -78,7 +79,7 @@ func runDaemon(ctx context.Context, selected target) error {
 	if n > len(version) {
 		return fmt.Errorf("invalid firmware version length %d", n)
 	}
-	d := &daemon{target: selected, link: l, firmware: string(version[:n])}
+	d := &daemon{target: selected, link: l, firmware: string(version[:n]), sampleRate: s.SampleRate}
 	listener, err := listenDaemon()
 	if err != nil {
 		return fmt.Errorf("listen for MicBridge commands: %w", err)

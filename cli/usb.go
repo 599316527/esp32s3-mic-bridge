@@ -9,6 +9,7 @@ import (
 
 type usbSession interface {
 	link
+	preferredRate() uint16
 	selectMode() error
 }
 
@@ -18,12 +19,19 @@ func connectUSB(ctx context.Context, id string) (link, error) {
 		return nil, err
 	}
 	status, err := readStatus(device, usb)
-	if err == nil && status.SampleRate == 48000 {
+	rate := device.preferredRate()
+	if err == nil && status.SampleRate == rate {
 		return device, nil
 	}
-	if err == nil {
-		err = device.selectMode()
+	if err != nil {
+		device.close()
+		return nil, err
 	}
+	if rate == 16000 {
+		device.close()
+		return nil, fmt.Errorf("RP2040 USB microphone reported %d Hz, want %d Hz", status.SampleRate, rate)
+	}
+	err = device.selectMode()
 	device.close()
 	if err != nil {
 		return nil, fmt.Errorf("select 48 kHz USB mode: %w", err)
@@ -42,7 +50,7 @@ func connectUSB(ctx context.Context, id string) (link, error) {
 			return nil, err
 		}
 		status, err := readStatus(device, usb)
-		if err == nil && status.SampleRate == 48000 {
+		if err == nil && status.SampleRate == rate {
 			return device, nil
 		}
 		device.close()
