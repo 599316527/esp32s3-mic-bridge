@@ -16,7 +16,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const cliVersion = "0.1.0"
+const cliVersion = "0.2.0"
 
 var usbID = regexp.MustCompile(`^[0-9A-F]{12}$`)
 
