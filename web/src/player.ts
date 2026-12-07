@@ -2,7 +2,7 @@ import { connect, control, readAudio } from "./api";
 import type { AudioStatus, ConnectionKind } from "./api";
 import { messages } from "./i18n";
 import { notifyStreamDisconnected } from "./notifications";
-import { SAMPLE_RATE, decodeFile, waveformPeaks } from "./pcm";
+import { SAMPLE_RATE, decodeFile, waveformLevels } from "./pcm";
 import { readPlaylist, writePlaylist } from "./playlist-storage";
 import type { SavedTrack } from "./playlist-storage";
 import { readPreferences, savePreferences } from "./preferences";
@@ -22,7 +22,7 @@ type PlayerState = Preferences & {
   sampleRate: number;
   tracks: Track[];
   currentId: string | undefined;
-  peaks: Uint8Array | undefined;
+  waveform: Uint8Array | undefined;
   status: AudioStatus | undefined;
   phase: "idle" | "preloading" | "ready" | "playing" | "paused" | "done";
   controlling: boolean;
@@ -36,7 +36,7 @@ type PlaylistRun = { played: Set<string>; trackId: string; offset: number; pause
 let state: PlayerState = {
   entered: false, connection: "offline", connectionKind: undefined, deviceName: "", sampleRate: SAMPLE_RATE,
   firmwareVersion: undefined,
-  tracks: [], currentId: undefined, peaks: undefined, status: undefined,
+  tracks: [], currentId: undefined, waveform: undefined, status: undefined,
   phase: "idle", controlling: false, error: "", storageError: "", storedBytes: undefined, ...readPreferences(),
 };
 const listeners = new Set<() => void>();
@@ -84,7 +84,7 @@ function resetPlayback(): void {
   prepared = undefined;
   decoded = undefined;
   playlistRun = undefined;
-  publish({ phase: "idle", currentId: undefined, peaks: undefined, status: undefined });
+  publish({ phase: "idle", currentId: undefined, waveform: undefined, status: undefined });
 }
 
 function cancelReconnect(): void {
@@ -221,13 +221,13 @@ async function loadTrack(track: Track, signal: AbortSignal, sourceOffset = 0): P
   if (prepared?.id === track.id && prepared.transfer.sourceOffset === sourceOffset) return prepared;
   const sampleRate = state.sampleRate;
   prepared = undefined;
-  publish({ phase: "preloading", currentId: track.id, peaks: undefined, status: undefined, error: "" });
+  publish({ phase: "preloading", currentId: track.id, waveform: undefined, status: undefined, error: "" });
   const pcm = decoded?.id === track.id && decoded.sampleRate === sampleRate
     ? decoded.pcm : await decodeFile(track.file, sampleRate);
   signal.throwIfAborted();
   decoded = { id: track.id, pcm, sampleRate };
   setDuration(track.id, pcm.byteLength / (sampleRate * 2));
-  publish({ peaks: waveformPeaks(pcm) });
+  publish({ waveform: waveformLevels(pcm) });
   await resetDevice(signal);
   const transfer = await prepare(pcm, 3, signal, status => {
     signal.throwIfAborted();
@@ -339,7 +339,7 @@ async function streamPlaylist(active: PlaylistRun, signal: AbortSignal): Promise
   }
   playlistRun = undefined;
   decoded = undefined;
-  publish({ phase: "done", currentId: undefined, peaks: undefined, status: undefined });
+  publish({ phase: "done", currentId: undefined, waveform: undefined, status: undefined });
 }
 
 async function togglePlayback(): Promise<void> {

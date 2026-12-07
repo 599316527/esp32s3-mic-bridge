@@ -59,7 +59,7 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: track.id });
   const current = state.currentId === track.id;
-  const peaks = current ? state.peaks : undefined;
+  const waveform = current ? state.waveform : undefined;
   const duration = track.duration === undefined ? "—" : formatDuration(track.duration);
   return (
     <li
@@ -77,7 +77,7 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
       </Button>
       <span className="track-name" title={track.file.name}>{track.file.name}</span>
       <span className="track-duration">
-        {peaks && (
+        {waveform && (
           <>
             <span className="sr-only">{messages.playedTime} </span>
             {formatDuration((state.status?.played ?? 0) / (state.sampleRate * 2))}
@@ -97,7 +97,7 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
       >
         <IconTrash aria-hidden="true" />
       </Button>
-      {peaks && <Waveform peaks={peaks} status={state.status} />}
+      {waveform && <Waveform levels={waveform} status={state.status} />}
     </li>
   );
 }

@@ -2,7 +2,7 @@ import { messages } from "./i18n";
 import { LocalizedError } from "./ui-error";
 
 export const SAMPLE_RATE = 16000;
-const WAVEFORM_PEAK_COUNT = 512;
+const WAVEFORM_WINDOW_COUNT = 512;
 
 export class AudioFileError extends LocalizedError {
   constructor(readonly reason: "empty" | "too-long" | "channels", message: string) {
@@ -39,26 +39,26 @@ export function encodeMono(channels: readonly Float32Array[]): ArrayBuffer {
   return output;
 }
 
-export function waveformPeaks(samples: ArrayBuffer): Uint8Array {
-  const sampleCount = samples.byteLength / 2;
+export function waveformLevels(samples: ArrayBuffer): Uint8Array {
+  const sampleCount = Math.floor(samples.byteLength / 2);
   const pcm = new DataView(samples);
-  const peaks = new Uint8Array(WAVEFORM_PEAK_COUNT);
-  let maximum = 0;
-  for (let bar = 0; bar < peaks.length; ++bar) {
-    const start = Math.floor(bar * sampleCount / peaks.length);
-    const end = Math.min(sampleCount, Math.max(start + 1, Math.floor((bar + 1) * sampleCount / peaks.length)));
-    let peak = 0;
+  const windowCount = Math.min(WAVEFORM_WINDOW_COUNT, sampleCount);
+  const meanSquares = new Float64Array(windowCount);
+  let maxMeanSquare = 0;
+  for (let bar = 0; bar < windowCount; ++bar) {
+    const start = Math.floor(bar * sampleCount / windowCount);
+    const end = Math.floor((bar + 1) * sampleCount / windowCount);
+    let sumSquares = 0;
     for (let sample = start; sample < end; ++sample) {
-      peak = Math.max(peak, Math.abs(pcm.getInt16(sample * 2, true)));
+      const value = pcm.getInt16(sample * 2, true);
+      sumSquares += value * value;
     }
-    const value = Math.round(peak / 32768 * 255);
-    peaks[bar] = value;
-    maximum = Math.max(maximum, value);
+    const meanSquare = sumSquares / (end - start);
+    meanSquares[bar] = meanSquare;
+    maxMeanSquare = Math.max(maxMeanSquare, meanSquare);
   }
-  if (maximum > 0) {
-    peaks.forEach((peak, bar) => { peaks[bar] = Math.round(peak / maximum * 255); });
-  }
-  return peaks;
+  if (maxMeanSquare === 0) return new Uint8Array(windowCount);
+  return Uint8Array.from(meanSquares, value => Math.round(Math.sqrt(value / maxMeanSquare) * 255));
 }
 
 export async function decodeFile(file: File, sampleRate: number): Promise<ArrayBuffer> {

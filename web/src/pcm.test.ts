@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AudioFileError, encodeMono } from "./pcm";
+import { AudioFileError, encodeMono, waveformLevels } from "./pcm";
 
 describe("PCM16 encoder", () => {
   test("preserves signed PCM endpoints and little endian bytes", () => {
@@ -18,4 +18,15 @@ describe("PCM16 encoder", () => {
       expect(() => encodeMono(channels)).toThrow(AudioFileError);
     }
   });
+});
+
+test("waveform distinguishes audio with matching peaks and different energy", () => {
+  const pcm = new Float32Array(4096);
+  for (let sample = 0; sample < pcm.length / 2; sample += 8) pcm[sample] = -1;
+  pcm.fill(-1, pcm.length / 2);
+
+  const waveform = waveformLevels(encodeMono([pcm]));
+  expect(waveform[0]).toBeGreaterThan(0);
+  expect(waveform[0]).toBeLessThan(128);
+  expect(waveform.at(-1)).toBe(255);
 });
