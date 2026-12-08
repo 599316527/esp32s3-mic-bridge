@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import { connect, ProtocolError, readAudio } from "./api";
+import { chooseDevice, connect, ProtocolError } from "./api";
 import { messages } from "./i18n";
 import { prepare } from "./upload";
 
 test.each([
   { board: "ESP32-S3", vendorId: 0x303a, productId: 0x4001, rate: 48000, capacity: 4194304 },
   { board: "RP2040", vendorId: 0xcafe, productId: 0x4030, rate: 16000, capacity: 192000 },
-])("$board USB preloads the complete PCM and reconnects at $rate Hz", async ({ vendorId, productId, rate, capacity }) => {
+])("$board USB preloads PCM and reconnects at $rate Hz while another device stays connected", async ({ vendorId, productId, rate, capacity }) => {
   const samples = Uint8Array.from({ length: 5300 }, (_, index) => index % 251);
   const received = new Uint8Array(samples.byteLength);
   let offset = 0;
@@ -75,21 +75,58 @@ test.each([
       return { status: "ok", bytesWritten: 0 };
     },
   };
-  let selected = false;
+  let peerSuffix = "5678";
+  let peerRestarts = 0;
+  const peer = {
+    ...link, serialNumber: "DEADBEEF5678",
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    async claimInterface() {},
+    async controlTransferIn(request: USBControlTransferParameters) {
+      if (!this.opened) return { status: "stall" };
+      if (request.request === 0x45) {
+        return { status: "ok", data: new DataView(new TextEncoder().encode(this.serialNumber + peerSuffix).buffer) };
+      }
+      if (request.request === 0x46) return { status: "ok", data: new DataView(Uint8Array.of(1).buffer) };
+      if (request.request !== 0x40) return { status: "stall" };
+      const data = new DataView(new ArrayBuffer(40));
+      data.setUint8(0, 6);
+      data.setUint32(4, 42, true);
+      data.setUint32(24, capacity, true);
+      data.setUint32(28, rate * 2 * 3, true);
+      data.setUint16(36, rate, true);
+      data.setUint8(39, 1);
+      return { status: "ok", data };
+    },
+    async controlTransferOut(request: USBControlTransferParameters, value?: DataView | Uint8Array) {
+      if (!this.opened) throw new Error("Command sent to a closed device");
+      if (request.request === 0x46 && !value) {
+        peerRestarts++;
+        return { status: "ok", bytesWritten: 0 };
+      }
+      if (request.request !== 0x45 || !value) throw new Error("Unexpected control request");
+      peerSuffix = new TextDecoder().decode(value);
+      return { status: "ok", bytesWritten: value.byteLength };
+    },
+    async transferOut() { throw new Error("Audio sent to the wrong device"); },
+  };
+  let selection = original;
+  const selected = new Set<string>();
   const usb = Object.assign(new EventTarget(), {
     requestDevice: async ({ filters }: USBDeviceRequestOptions) => {
-      if (selected) throw new Error("Unexpected device chooser during reconnect");
+      if (selected.has(selection.serialNumber)) throw new Error("Unexpected device chooser during reconnect");
       expect(filters).toContainEqual({ vendorId, productId, classCode: 0xff, subclassCode: 0x42, protocolCode: 1 });
-      selected = true;
-      return original;
+      selected.add(selection.serialNumber);
+      return selection;
     },
-    getDevices: async () => [switched ? link : original],
+    getDevices: async () => [switched ? link : original, peer],
   });
   Object.defineProperty(navigator, "usb", { configurable: true, value: usb });
   const unplug = () => usb.dispatchEvent(Object.assign(new Event("disconnect"), { device: link }));
   try {
+    const target = await chooseDevice("usb");
     let disconnected = false;
-    await expect(connect("usb", () => {}, "1.0.0")).rejects.toThrow(ProtocolError);
+    await expect(connect(target, () => {}, "1.0.0")).rejects.toThrow(ProtocolError);
     expect(switched).toBe(false);
     expect(original.opened).toBe(false);
     if (rate === 16000) {
@@ -101,24 +138,42 @@ test.each([
       }));
       slowFirmwareRead = true;
       try {
-        await expect(connect("usb", () => {}, "0.2.0")).rejects.toThrow(messages.errors.usbTimeout);
+        await expect(connect(target, () => {}, "0.2.0")).rejects.toThrow(messages.errors.usbTimeout);
         expect(link.opened).toBe(false);
       } finally {
         slowFirmwareRead = false;
         timer.mockRestore();
       }
     }
-    const connected = await connect("usb", () => { disconnected = true; }, "0.2.0");
+    const connected = await connect(target, () => { disconnected = true; }, "0.2.0");
     expect(connected.sampleRate).toBe(rate);
     expect(switched).toBe(rate === 48000);
     expect(connected.firmwareVersion).toBe("0.1.10");
-    await prepare(samples.buffer, 3, new AbortController().signal, () => {});
+    expect(connected.rename).toBeUndefined();
+    expect(connected.restart).toBeUndefined();
+    selection = peer;
+    const otherTarget = await chooseDevice("usb");
+    const other = await connect(otherTarget, () => {}, "0.2.0");
+    expect(other.deviceName?.suffix).toBe("5678");
+    if (!other.rename) throw new Error("Device naming capability was not detected");
+    await expect(other.rename("pico!")).rejects.toThrow(messages.deviceRename.invalid);
+    expect((await other.rename("pico")).suffix).toBe("pico");
+    if (!other.restart) throw new Error("Device restart capability was not detected");
+    await other.restart();
+    expect(peerRestarts).toBe(1);
+    await prepare(connected, samples.buffer, 3, new AbortController().signal, () => {});
     expect(received).toEqual(samples);
     unplug();
     expect(disconnected).toBe(true);
     reportedVersion = undefined;
-    expect((await connect("usb", () => {}, "0.2.0")).firmwareVersion).toBeUndefined();
-    expect((await readAudio()).received).toBe(samples.byteLength);
+    const reconnected = await connect(target, () => {}, "0.2.0", true);
+    expect(reconnected.firmwareVersion).toBeUndefined();
+    expect((await reconnected.readAudio()).received).toBe(samples.byteLength);
+    expect((await other.readAudio()).session).toBe(42);
+    await other.close();
+    const reopened = await connect(otherTarget, () => {}, "0.2.0", true);
+    expect(reopened.deviceName).toEqual({ serial: peer.serialNumber, suffix: "pico" });
+    await reopened.close();
   } finally {
     unplug();
     Reflect.deleteProperty(navigator, "usb");

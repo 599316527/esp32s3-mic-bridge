@@ -1,5 +1,5 @@
-import { control, ProtocolError, readAudio, sendPacket } from "./api";
-import type { AudioStatus } from "./api";
+import { ProtocolError } from "./api";
+import type { AudioConnection, AudioStatus } from "./api";
 import { messages } from "./i18n";
 import { usbPayloadBytes } from "./usb";
 
@@ -11,12 +11,12 @@ export type PreparedAudio = {
   readonly sourceOffset: number;
 };
 
-async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: number,
+async function transferUntil(device: AudioConnection, pcm: ArrayBuffer, prepared: PreparedAudio, limit: number,
   signal: AbortSignal, update: (status: AudioStatus) => void, keepLoading = () => true): Promise<number> {
   let offset = prepared.offset;
   if (offset >= limit || !keepLoading()) return offset;
   const audio = new Uint8Array(pcm, prepared.sourceOffset);
-  let status = await readAudio();
+  let status = await device.readAudio();
   while (offset < limit && keepLoading()) {
     signal.throwIfAborted();
     if (status.session !== prepared.session || status.state === "failed" || status.state === "idle") {
@@ -26,11 +26,11 @@ async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: n
     const end = Math.min(limit, offset + available, offset + prepared.payload * 24);
     if (end === offset) {
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
-      status = await readAudio();
+      status = await device.readAudio();
       update(status);
       continue;
     }
-    while (offset < end) {
+    while (offset < end && keepLoading()) {
       signal.throwIfAborted();
       const size = Math.min(prepared.payload, end - offset);
       const packet = new Uint8Array(size + 8);
@@ -38,13 +38,13 @@ async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: n
       header.setUint32(0, prepared.session, true);
       header.setUint32(4, offset, true);
       packet.set(audio.subarray(offset, offset + size), 8);
-      await sendPacket(packet);
+      await device.sendPacket(packet);
       offset += size;
     }
     const deadline = performance.now() + 5000;
     do {
       signal.throwIfAborted();
-      status = await readAudio();
+      status = await device.readAudio();
       if (status.result !== 0 || status.state === "failed" || status.session !== prepared.session) {
         throw new ProtocolError(status.error || messages.errors.packetRejected);
       }
@@ -57,22 +57,22 @@ async function transferUntil(pcm: ArrayBuffer, prepared: PreparedAudio, limit: n
   return offset;
 }
 
-export async function prepare(pcm: ArrayBuffer, prefillSeconds: number, signal: AbortSignal,
+export async function prepare(device: AudioConnection, pcm: ArrayBuffer, prefillSeconds: number, signal: AbortSignal,
   update: (status: AudioStatus) => void, sourceOffset = 0): Promise<PreparedAudio> {
   signal.throwIfAborted();
-  await control("prefill", prefillSeconds);
+  await device.control("prefill", prefillSeconds);
   signal.throwIfAborted();
-  let status = await readAudio();
+  let status = await device.readAudio();
   const linkDeadline = performance.now() + 15000;
   while (!status.link_ready) {
     signal.throwIfAborted();
     if (performance.now() > linkDeadline) throw new ProtocolError(messages.errors.negotiationTimeout);
     await new Promise<void>((resolve) => setTimeout(resolve, 100));
-    status = await readAudio();
+    status = await device.readAudio();
   }
   signal.throwIfAborted();
   const total = pcm.byteLength - sourceOffset;
-  status = await control("begin", total);
+  status = await device.control("begin", total);
   const prepared = {
     session: status.session,
     offset: 0,
@@ -82,26 +82,26 @@ export async function prepare(pcm: ArrayBuffer, prefillSeconds: number, signal: 
   };
   signal.throwIfAborted();
   update(status);
-  const offset = await transferUntil(pcm, prepared, Math.min(total, status.prefill), signal, update);
+  const offset = await transferUntil(device, pcm, prepared, Math.min(total, status.prefill), signal, update);
   return { ...prepared, offset };
 }
 
-export async function continuePreloading(pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,
+export async function continuePreloading(device: AudioConnection, pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,
   update: (status: AudioStatus) => void, keepLoading: () => boolean): Promise<PreparedAudio> {
-  const offset = await transferUntil(pcm, prepared, prepared.preloadLimit, signal, update, keepLoading);
+  const offset = await transferUntil(device, pcm, prepared, prepared.preloadLimit, signal, update, keepLoading);
   return { ...prepared, offset };
 }
 
-export async function play(pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,
+export async function play(device: AudioConnection, pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,
   update: (status: AudioStatus) => void): Promise<void> {
   signal.throwIfAborted();
-  const status = await control("play", prepared.session);
+  const status = await device.control("play", prepared.session);
   signal.throwIfAborted();
   update(status);
-  await transferUntil(pcm, prepared, pcm.byteLength - prepared.sourceOffset, signal, update);
+  await transferUntil(device, pcm, prepared, pcm.byteLength - prepared.sourceOffset, signal, update);
   while (true) {
     signal.throwIfAborted();
-    const current = await readAudio();
+    const current = await device.readAudio();
     signal.throwIfAborted();
     if (current.session !== prepared.session) throw new ProtocolError(messages.errors.sessionReplaced);
     update(current);
@@ -109,4 +109,13 @@ export async function play(pcm: ArrayBuffer, prepared: PreparedAudio, signal: Ab
     if (current.state === "failed") throw new ProtocolError(current.error || messages.errors.playbackFailed);
     await new Promise<void>(resolve => setTimeout(resolve, 250));
   }
+}
+
+export async function stopDevice(device: AudioConnection, signal?: AbortSignal): Promise<AudioStatus> {
+  const status = await device.readAudio();
+  signal?.throwIfAborted();
+  if (["buffering", "armed", "playing", "paused"].includes(status.state)) {
+    await device.control("stop", status.session);
+  }
+  return status;
 }

@@ -9,7 +9,6 @@ const filters = [esp32, rp2040].map(ids => ({ ...ids, ...audioInterface }));
 const frameBytes = 4096;
 const frameHeader = 12;
 export const usbPayloadBytes = frameBytes - frameHeader;
-let previousDevice: USBDevice | undefined;
 const deviceOpenings = new WeakMap<USBDevice, AbortSignal>();
 
 function sameProduct(device: USBDevice, ids: { vendorId: number; productId: number }): boolean {
@@ -42,7 +41,6 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
     if (!match || !endpoint) throw new UsbConnectionError(messages.errors.usbDeviceMissing);
     await device.claimInterface(match.interfaceNumber);
     opening.throwIfAborted();
-    const serial = device.serialNumber;
     usb.addEventListener("disconnect", event => {
       if (event.device !== device) return;
       events.abort();
@@ -52,8 +50,6 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
       requestType: "vendor", recipient: "interface", request: code, index: match.interfaceNumber, value: 0,
     });
     return {
-      deviceId: serial ?? undefined,
-      name: serial ? `MicBridge-${serial.slice(-4).toUpperCase()}` : device.productName ?? undefined,
       close,
       async readFirmwareVersion(): Promise<string | undefined> {
         const result = await device.controlTransferIn(request(0x44), 32);
@@ -65,6 +61,28 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
         const result = await device.controlTransferIn(request(0x40), 40);
         if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
         return result.data;
+      },
+      async readName(): Promise<DataView | undefined> {
+        const result = await device.controlTransferIn(request(0x45), 28);
+        if (result.status === "stall") return undefined;
+        if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        return result.data;
+      },
+      async writeName(value: Uint8Array<ArrayBuffer>): Promise<void> {
+        const result = await device.controlTransferOut(request(0x45), value);
+        if (result.status !== "ok" || result.bytesWritten !== value.byteLength) {
+          throw new UsbConnectionError(messages.deviceRename.failed);
+        }
+      },
+      async supportsRestart(): Promise<boolean> {
+        const result = await device.controlTransferIn(request(0x46), 1);
+        if (result.status === "stall") return false;
+        if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        return result.data.byteLength === 1 && result.data.getUint8(0) === 1;
+      },
+      async restart(): Promise<void> {
+        const result = await device.controlTransferOut(request(0x46));
+        if (result.status !== "ok") throw new UsbConnectionError(messages.deviceRestart.failed);
       },
       async selectUsbMode(): Promise<void> {
         const result = await device.controlTransferOut(request(0x43));
@@ -93,25 +111,19 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
   }
 }
 
-export async function connectUsb(onDisconnect: () => void, verifyFirmware: (version: string | undefined) => void,
-  rememberedOnly: boolean) {
+export function chooseUsb(): Promise<USBDevice> {
   const usb = navigator.usb;
   if (!usb) throw new UsbConnectionError(messages.errors.usbUnavailable);
-  const previous = previousDevice;
-  const remembered = previous?.serialNumber ? (await usb.getDevices()).find(device =>
-    device.serialNumber === previous.serialNumber && sameProduct(device, previous)) : undefined;
-  let device: USBDevice;
-  if (rememberedOnly && !remembered) throw new UsbConnectionError(messages.errors.usbDeviceMissing);
-  try {
-    device = remembered ?? await usb.requestDevice({ filters });
-  } catch (error) {
-    if ((error instanceof DOMException && error.name === "NotFoundError") ||
-        (error instanceof Error && error.message === "User cancelled the requestDevice() chooser.")) {
-      throw new UsbConnectionError(messages.errors.deviceChooserCancelled);
-    }
-    throw error;
-  }
-  previousDevice = device;
+  return usb.requestDevice({ filters });
+}
+
+export async function connectUsb(target: USBDevice, onDisconnect: () => void,
+  verifyFirmware: (version: string | undefined) => void, reconnect: boolean) {
+  const usb = navigator.usb;
+  if (!usb) throw new UsbConnectionError(messages.errors.usbUnavailable);
+  const device = reconnect ? (await usb.getDevices()).find(candidate =>
+    candidate.serialNumber === target.serialNumber && sameProduct(candidate, target)) : target;
+  if (!device) throw new UsbConnectionError(messages.errors.usbDeviceMissing);
   const opening = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -157,7 +169,6 @@ async function initializeUsb(usb: USB, device: USBDevice, onDisconnect: () => vo
     opening.throwIfAborted();
     if (updated) {
       const ready = await openUsbDevice(usb, updated, onDisconnect, opening);
-      previousDevice = updated;
       return { ...ready, firmwareVersion };
     }
     await new Promise<void>(resolve => setTimeout(resolve, 100));

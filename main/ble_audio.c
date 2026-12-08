@@ -30,6 +30,43 @@ static const ble_uuid128_t control_uuid = AUDIO_UUID(2);
 static const ble_uuid128_t data_uuid = AUDIO_UUID(3);
 static const ble_uuid128_t status_uuid = AUDIO_UUID(4);
 static const ble_uuid128_t version_uuid = AUDIO_UUID(5);
+static const ble_uuid128_t name_uuid = AUDIO_UUID(6);
+static const ble_uuid128_t restart_uuid = AUDIO_UUID(7);
+
+static int access_restart(uint16_t connection, uint16_t handle,
+                          struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    uint8_t command;
+    uint16_t length;
+    if (ble_hs_mbuf_to_flat(ctxt->om, &command, sizeof(command), &length) != 0 || length != 1) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    if (command != 1) return BLE_ATT_ERR_UNLIKELY;
+    audio_protocol_request_restart();
+    return 0;
+}
+
+static int access_name(uint16_t connection, uint16_t handle,
+                       struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    uint8_t value[DEVICE_NAME_INFO_MAX];
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        const size_t length = device_name_info(value);
+        if (length == 0) return 0;
+        return os_mbuf_append(ctxt->om, value, length) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    uint16_t length;
+    if (ble_hs_mbuf_to_flat(ctxt->om, value, DEVICE_SUFFIX_MAX, &length) != 0) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    return audio_protocol_rename(value, length) ? 0 : BLE_ATT_ERR_UNLIKELY;
+}
 
 static int access_version(uint16_t connection, uint16_t handle,
                           struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -93,6 +130,12 @@ static const struct ble_gatt_svc_def services[] = {{
     }, {
         .uuid = &version_uuid.u, .access_cb = access_version,
         .flags = BLE_GATT_CHR_F_READ,
+    }, {
+        .uuid = &name_uuid.u, .access_cb = access_name,
+        .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE,
+    }, {
+        .uuid = &restart_uuid.u, .access_cb = access_restart,
+        .flags = BLE_GATT_CHR_F_WRITE,
     }, {0}},
 }, {0}};
 

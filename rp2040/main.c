@@ -1,10 +1,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "audio_stream.h"
+#include "audio_protocol.h"
 #include "device_identity.h"
 #include "hardware/structs/usb.h"
 #include "hardware/sync.h"
+#include "hardware/watchdog.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #include "tusb.h"
@@ -21,6 +22,12 @@ static size_t mic_head;
 static size_t mic_count;
 static bool mic_selected;
 static uint64_t last_frame;
+static bool restart_requested;
+
+void audio_protocol_request_restart(void)
+{
+    restart_requested = true;
+}
 
 const device_identity_t *device_identity(void)
 {
@@ -189,13 +196,19 @@ int main(void)
     const uint8_t *serial_id = id.id + PICO_UNIQUE_BOARD_ID_SIZE_BYTES - 6;
     snprintf(identity.serial, sizeof(identity.serial), "%02X%02X%02X%02X%02X%02X",
              serial_id[0], serial_id[1], serial_id[2], serial_id[3], serial_id[4], serial_id[5]);
-    snprintf(identity.microphone_name, sizeof(identity.microphone_name), "BridgeMic-%.4s", identity.serial + 8);
+    device_identity_format_names(&identity);
     stream_core_init(&stream, audio_buffer, sizeof(audio_buffer));
     if (!tusb_init()) panic("USB initialization failed");
 
     last_frame = time_us_64();
     for (;;) {
         tud_task_ext(0, false);
+        if (restart_requested) {
+            tud_disconnect();
+            sleep_ms(100);
+            watchdog_reboot(0, 0, 0);
+            for (;;) tight_loop_contents();
+        }
         // Use the host's USB frame clock even when the microphone is closed.
         // Keep playback advancing if the host suspends the bus.
         const uint64_t now = time_us_64();

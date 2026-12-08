@@ -29,6 +29,8 @@ pico_version = next(
     for line in (pico_build / "CMakeCache.txt").read_text().splitlines()
     if line.startswith("CMAKE_PROJECT_VERSION:STATIC=")
 )
+if pico_version != version:
+    raise SystemExit(f"Firmware version mismatch: ESP32-S3 {version}, Pico {pico_version}")
 with TemporaryDirectory(dir=output.parent) as directory:
     packaged = Path(directory) / output.name
     packaged.write_text(json.dumps(firmware, separators=(",", ":")))

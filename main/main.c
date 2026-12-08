@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdint.h>
 
 #include "driver/gpio.h"
@@ -11,15 +12,22 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "led_strip.h"
-#include "audio_stream.h"
+#include "audio_protocol.h"
 #include "ble_audio.h"
 #include "device_identity.h"
 #include "nvs_flash.h"
+#include "tusb.h"
 #include "usb_microphone.h"
 
 static const char *TAG = "micbridge";
 static const gpio_num_t boot_button = GPIO_NUM_0;
 static const uint32_t led_brightness = 16;
+static atomic_bool restart_requested;
+
+void audio_protocol_request_restart(void)
+{
+    atomic_store(&restart_requested, true);
+}
 
 static uint32_t status_led_color(const stream_core_t *state, bool speaker)
 {
@@ -39,6 +47,7 @@ void app_main(void)
 {
     uint32_t flash_bytes;
     ESP_ERROR_CHECK(esp_flash_get_size(NULL, &flash_bytes));
+    ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(device_identity_init());
     const device_identity_t *identity = device_identity();
     ESP_LOGI(TAG, "MicBridge | ESP-IDF %s", esp_get_idf_version());
@@ -67,7 +76,6 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(gpio_config(&button_config));
 
-    ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(audio_stream_init());
     ESP_ERROR_CHECK(usb_microphone_init());
     ESP_ERROR_CHECK(ble_audio_init());
@@ -79,6 +87,13 @@ void app_main(void)
     bool speaker = false;
 
     while (1) {
+        if (atomic_load(&restart_requested)) {
+            // Allow the Bluetooth or USB acknowledgement to reach the host first.
+            vTaskDelay(pdMS_TO_TICKS(150));
+            tud_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            esp_restart();
+        }
         const bool pressed = gpio_get_level(boot_button) == 0;
         if (pressed == button_sample && pressed != button_pressed) {
             button_pressed = pressed;

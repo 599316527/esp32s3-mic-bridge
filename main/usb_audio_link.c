@@ -1,5 +1,6 @@
 #include <string.h>
 #include "audio_protocol.h"
+#include "device_identity.h"
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
 #endif
@@ -11,6 +12,8 @@
 #define USB_MS_OS_REQUEST 0x42
 #define USB_AUDIO_SELECT_REQUEST 0x43
 #define USB_AUDIO_VERSION_REQUEST 0x44
+#define USB_DEVICE_NAME_REQUEST 0x45
+#define USB_DEVICE_RESTART_REQUEST 0x46
 #define USB_AUDIO_HEADER_SIZE 12
 
 static stream_result_t last_result;
@@ -50,6 +53,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
 {
     static uint8_t status[AUDIO_STATUS_SIZE];
     static uint8_t command[5];
+    static uint8_t name[DEVICE_NAME_INFO_MAX];
     switch (request->bRequest) {
     case USB_MS_OS_REQUEST:
         if (request->bmRequestType != 0xc0 || request->wIndex != 7) return false;
@@ -81,6 +85,31 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
             last_result = audio_stream_command(AUDIO_SOURCE_USB, command[0], audio_protocol_read32(command + 1));
         }
         return true;
+    case USB_DEVICE_NAME_REQUEST:
+        if (request->wIndex != USB_AUDIO_LINK_INTERFACE || request->wValue != 0) return false;
+        if (request->bmRequestType == 0xc1) {
+            if (stage != CONTROL_STAGE_SETUP) return true;
+            const size_t length = device_name_info(name);
+            return length && tud_control_xfer(rhport, request, name, length);
+        }
+        if (request->bmRequestType != 0x41 || !device_name_available() ||
+            request->wLength == 0 || request->wLength > DEVICE_SUFFIX_MAX) return false;
+        if (stage == CONTROL_STAGE_SETUP) {
+            memset(name, 0, request->wLength);
+            return tud_control_xfer(rhport, request, name, request->wLength);
+        }
+        return stage != CONTROL_STAGE_DATA || audio_protocol_rename(name, request->wLength);
+    case USB_DEVICE_RESTART_REQUEST: {
+        static uint8_t supported = 1;
+        if (request->wIndex != USB_AUDIO_LINK_INTERFACE || request->wValue != 0) return false;
+        if (request->bmRequestType == 0xc1) {
+            return stage != CONTROL_STAGE_SETUP || tud_control_xfer(rhport, request, &supported, sizeof(supported));
+        }
+        if (request->bmRequestType != 0x41 || request->wLength != 0) return false;
+        if (stage == CONTROL_STAGE_SETUP) return tud_control_status(rhport, request);
+        if (stage == CONTROL_STAGE_ACK) audio_protocol_request_restart();
+        return true;
+    }
 #ifdef ESP_PLATFORM
     case USB_AUDIO_SELECT_REQUEST:
         if (request->bmRequestType != 0x41 || request->wIndex != USB_AUDIO_LINK_INTERFACE ||

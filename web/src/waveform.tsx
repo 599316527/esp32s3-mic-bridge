@@ -1,10 +1,10 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AudioStatus } from "./api";
+import type { TrackProgress } from "./track-stream";
 import { messages } from "./i18n";
 
-type WaveformProps = { levels: Uint8Array; status: AudioStatus | undefined };
+type WaveformProps = { levels: Uint8Array; progress: TrackProgress | undefined };
 
-export function Waveform({ levels, status }: WaveformProps) {
+export function Waveform({ levels, progress }: WaveformProps) {
   const id = useId();
   const svg = useRef<SVGSVGElement>(null);
   const [width, setWidth] = useState(1);
@@ -34,9 +34,9 @@ export function Waveform({ levels, status }: WaveformProps) {
       return `M${x.toFixed(2)} ${y.toFixed(2)}h${stroke}v${height.toFixed(2)}h-${stroke}z`;
     }).join("");
   }, [levels, width]);
-  const total = Math.max(1, status?.total ?? 0);
-  const played = Math.min(1, (status?.played ?? 0) / total);
-  const loaded = Math.min(1, (status?.received ?? 0) / total);
+  const total = progress?.total || 1;
+  const played = Math.min(1, (progress?.played ?? 0) / total);
+  const loaded = Math.min(1, (progress?.received ?? 0) / total);
   return (
     <div className="waveform">
       <svg

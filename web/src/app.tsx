@@ -10,12 +10,15 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  IconAlertTriangle, IconBluetooth, IconBluetoothOff, IconBrandGithub, IconBroadcast, IconChevronDown, IconCircleArrowUp,
-  IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled, IconPlugOff,
+  IconAlertTriangle, IconBluetooth, IconBrandGithub, IconBroadcast, IconChevronDown,
+  IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled,
   IconPlus, IconTrash, IconUsb,
 } from "@tabler/icons-react";
+import type { ConnectionKind } from "./api";
+import { DeviceControls } from "./device-controls";
 import { Button } from "./components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
+import { ButtonGroup } from "./components/ui/button-group";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { FirmwareButton } from "./firmware-dialog";
 import { readBundledFirmwareVersions, type FirmwareVersions } from "./firmware-version";
@@ -80,10 +83,10 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
         {waveform && (
           <>
             <span className="sr-only">{messages.playedTime} </span>
-            {formatDuration((state.status?.played ?? 0) / (state.sampleRate * 2))}
+            {formatDuration(state.progress?.played ?? 0)}
             {" / "}
             <span className="sr-only">{messages.loadedTime} </span>
-            {formatDuration((state.status?.received ?? 0) / (state.sampleRate * 2))}
+            {formatDuration(state.progress?.received ?? 0)}
             {" / "}
             <span className="sr-only">{messages.totalTime} </span>
           </>
@@ -97,14 +100,14 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
       >
         <IconTrash aria-hidden="true" />
       </Button>
-      {waveform && <Waveform levels={waveform} status={state.status} />}
+      {waveform && <Waveform levels={waveform} progress={state.progress} />}
     </li>
   );
 }
 
 function App() {
   const state = useSyncExternalStore(player.subscribe, player.snapshot);
-  const [connectionTab, setConnectionTab] = useState<NonNullable<PlayerState["connectionKind"]>>("bluetooth");
+  const [connectionTab, setConnectionTab] = useState<ConnectionKind>("bluetooth");
   const [firmwareVersions, setFirmwareVersions] = useState<FirmwareVersions | null>();
   const bundledVersion = firmwareVersions?.version;
   const filePicker = useRef<HTMLInputElement>(null);
@@ -122,23 +125,19 @@ function App() {
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const online = state.connection === "online";
-  const connecting = state.connection === "connecting";
-  const connectDevice = (kind?: PlayerState["connectionKind"]): void => {
-    if (bundledVersion) void player.connect(bundledVersion, kind);
+  const online = state.devices.some(device => device.state === "online");
+  const connecting = state.choosing !== undefined;
+  const connectDevice = (kind: ConnectionKind): void => {
+    if (bundledVersion) void player.connect(kind, bundledVersion);
   };
-  const upgradeLabel = bundledVersion && (!state.firmwareVersion ||
-    state.firmwareVersion.localeCompare(bundledVersion, "en", { numeric: true }) < 0)
-    ? messages.firmwareUpgrade(bundledVersion) : undefined;
-  const wired = state.connectionKind === "usb" || (online && state.sampleRate === 48000);
   const playing = state.phase === "playing";
-  const loading = state.phase === "preloading";
+  const loading = online && state.phase === "preloading";
   const playbackAction = playing ? messages.pause : messages.stream;
   const add = () => filePicker.current?.click();
   const trackName = (id: number | string) => state.tracks.find(track => track.id === id)?.file.name ?? String(id);
 
   if (!state.entered) {
-    const connectionError = state.connectionKind === connectionTab ? state.error : "";
+    const connectionError = state.connectionKind === connectionTab ? state.connectionError : "";
     return (
       <main className="connect-screen">
         <header className="connect-actions">
@@ -181,7 +180,7 @@ function App() {
                 onClick={() => connectDevice("bluetooth")}
               >
                 <IconBluetooth aria-hidden="true" />
-                {connecting && state.connectionKind === "bluetooth" ? messages.connecting : messages.connectBluetooth}
+                {state.choosing === "bluetooth" ? messages.connecting : messages.connectBluetooth}
               </Button>
             </TabsContent>
             <TabsContent value="usb" className="connection-panel">
@@ -200,7 +199,7 @@ function App() {
                 onClick={() => connectDevice("usb")}
               >
                 <IconUsb aria-hidden="true" />
-                {connecting && state.connectionKind === "usb" ? messages.connecting : messages.connectUsb}
+                {state.choosing === "usb" ? messages.connecting : messages.connectUsb}
               </Button>
             </TabsContent>
           </Tabs>
@@ -226,9 +225,9 @@ function App() {
           <div className="banner-group banner-start">
             <Brand />
             {state.tracks.length > 0 && (
-              <div className="banner-add" role="group" aria-label={messages.playlistActions}>
+              <ButtonGroup className="banner-add" aria-label={messages.playlistActions}>
                 <Button
-                  type="button" size="sm" variant="outline" className="banner-add-main rounded-r-none"
+                  type="button" size="sm" variant="outline" className="banner-add-main"
                   aria-label={messages.addAudio} title={messages.addAudio} disabled={state.controlling} onClick={add}
                 >
                   <IconPlus aria-hidden="true" /><span>{messages.addAudio}</span>
@@ -237,7 +236,7 @@ function App() {
                   <DropdownMenuTrigger asChild>
                     <Button
                       type="button" size="icon-sm" variant="outline"
-                      className="w-7 rounded-l-none border-l-0 data-[state=open]:bg-accent"
+                      className="w-7 data-[state=open]:bg-accent"
                       aria-label={messages.morePlaylistActions} title={messages.morePlaylistActions} disabled={state.controlling}
                     >
                       <IconChevronDown aria-hidden="true" />
@@ -247,16 +246,18 @@ function App() {
                     side="bottom" align="end" sideOffset={6} collisionPadding={12}
                     aria-describedby="playlist-storage-usage" className="border-border"
                   >
-                    <DropdownMenuItem variant="destructive" onSelect={() => void player.removeTracks()}>
-                      <IconTrash aria-hidden="true" />{messages.clearPlaylist}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem id="playlist-storage-usage" disabled
-                      className="tabular-nums text-muted-foreground data-[disabled]:opacity-100">
-                      {messages.storageUsage(state.storedBytes === undefined ? "—" : formatStorage(state.storedBytes))}
-                    </DropdownMenuItem>
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem variant="destructive" onSelect={() => void player.removeTracks()}>
+                        <IconTrash aria-hidden="true" />{messages.clearPlaylist}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem id="playlist-storage-usage" disabled
+                        className="tabular-nums text-muted-foreground data-[disabled]:opacity-100">
+                        {messages.storageUsage(state.storedBytes === undefined ? "—" : formatStorage(state.storedBytes))}
+                      </DropdownMenuItem>
+                    </DropdownMenuGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
-              </div>
+              </ButtonGroup>
             )}
           </div>
           <div className="transport" role="group" aria-label={messages.controls}>
@@ -282,32 +283,7 @@ function App() {
             </Button>
           </div>
           <div className="banner-group banner-end">
-            {online ? (
-              <div className="device device-online" title={state.deviceName}>
-                {wired ? <IconUsb size={16} aria-hidden="true" /> : <IconBluetooth size={16} aria-hidden="true" />}
-                <div className="device-identity">
-                  <span>{state.deviceName}</span>
-                  <div className="device-status">
-                    <span>{messages.deviceAudioFormat(state.sampleRate)}</span>
-                    <span className="shrink-0">· {state.firmwareVersion ? `v${state.firmwareVersion}` : messages.firmwareVersionUnknown}</span>
-                    {upgradeLabel && (
-                      <span className="device-upgrade" role="img" aria-label={upgradeLabel} title={upgradeLabel}>
-                        <IconCircleArrowUp size={14} aria-hidden="true" />
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <Button
-                type="button" variant="outline" className="device" disabled={connecting}
-                title={state.deviceName} aria-label={connecting ? messages.reconnecting : messages.reconnect(state.deviceName)}
-                onClick={() => connectDevice()}
-              >
-                {wired ? <IconPlugOff aria-hidden="true" /> : <IconBluetoothOff aria-hidden="true" />}
-                <span>{connecting ? messages.reconnecting : messages.disconnected}</span>
-              </Button>
-            )}
+            <DeviceControls state={state} versions={firmwareVersions ?? undefined} />
             <SettingsButton state={state} />
           </div>
         </div>
@@ -346,7 +322,7 @@ function App() {
           </DndContext>
         )}
       </main>
-      {playing && state.status?.state === "buffering" && state.status.underruns > 0 && (
+      {playing && state.progress?.underrun && (
         <Toast.Root defaultOpen type="background"
           className="toast-warning pointer-events-auto flex items-start gap-2 rounded-lg border px-4 py-3 text-sm shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
           <IconAlertTriangle size={20} className="shrink-0" aria-hidden="true" />

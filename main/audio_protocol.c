@@ -1,4 +1,5 @@
 #include "audio_protocol.h"
+#include "device_identity.h"
 #include "usb_microphone.h"
 
 #include <string.h>
@@ -7,6 +8,14 @@ uint32_t audio_protocol_read32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
            (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+bool audio_protocol_rename(const uint8_t *suffix, size_t length)
+{
+    const stream_core_t stream = audio_stream_status();
+    if (stream.state == STREAM_ARMED || stream.state == STREAM_PLAYING ||
+        (stream.state == STREAM_BUFFERING && stream.playback_requested)) return false;
+    return device_name_store(suffix, length);
 }
 
 static void write32(uint8_t *p, uint32_t value)
