@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-embedded>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MicBridge</title>
+<style>
+:root{color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1d1d1f;background:#eef0f2}
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center}
+main{width:min(100%,1600px)}#film{display:block;width:100%;aspect-ratio:16/9;background:#eef0f2}
+.player-controls{display:flex;align-items:center;gap:16px;padding:12px 24px 20px}
+#playback-toggle{display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;padding:0;border:1px solid #c8cacf;border-radius:50%;color:#1d1d1f;background:#fff;cursor:pointer}
+#playback-toggle:hover{background:#e4e7eb}#playback-toggle:active{background:#d9dee4}
+#playback-toggle svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+[hidden]{display:none!important}
+#playback-position{--played:0%;appearance:none;-webkit-appearance:none;flex:1;min-width:0;height:44px;margin:0;background:transparent;cursor:pointer;touch-action:pan-y;accent-color:#395d73}
+#playback-position::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,#395d73 var(--played),#7e8792 var(--played))}
+#playback-position::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border:1px solid #fff;border-radius:50%;background:#395d73}
+#playback-position::-moz-range-track{height:4px;border-radius:2px;background:#7e8792}#playback-position::-moz-range-progress{height:4px;background:#395d73}
+#playback-position::-moz-range-thumb{width:14px;height:14px;border:1px solid #fff;border-radius:50%;background:#395d73}
+#playback-toggle:focus-visible,#playback-position:focus-visible{outline:3px solid #395d73;outline-offset:3px}
+#playback-replay{position:absolute;inset-block-start:16px;inset-inline-end:16px;display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;border:1px solid var(--demo-line,#c8cacf);border-radius:10px;color:var(--demo-ink,#1d1d1f);background:var(--demo-surface,#fff);font:500 14px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer}
+#playback-replay svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#playback-replay:hover{background:var(--demo-hover,#e4e7eb)}#playback-replay:active{background:var(--demo-active,#d9dee4)}
+#playback-replay:focus-visible{outline:3px solid var(--demo-accent,#395d73);outline-offset:3px}
+:root[data-embedded]{background:transparent;overflow:hidden;--demo-ink:#273740;--demo-surface:#fffaf4;--demo-line:#decec0;--demo-accent:#395d73;--demo-hover:#f8e8d6;--demo-active:#f9e2cb;color-scheme:light dark}
+[data-embedded] body{background:transparent;min-height:0;display:block}[data-embedded] main{position:relative;width:100%;height:100dvh;display:flex;flex-direction:column}[data-embedded] #film{background:transparent;flex:1;min-height:0;object-fit:contain}[data-embedded] .player-controls{flex-shrink:0}
+[data-embedded] #playback-toggle{color:var(--demo-ink);background:var(--demo-surface);border-color:var(--demo-line)}
+[data-embedded] #playback-toggle:hover{background:var(--demo-hover)}[data-embedded] #playback-toggle:active{background:var(--demo-active)}
+[data-embedded] #playback-toggle:focus-visible,[data-embedded] #playback-position:focus-visible{outline-color:var(--demo-accent)}
+[data-embedded] #playback-position::-webkit-slider-runnable-track{background:linear-gradient(to right,var(--demo-accent) var(--played),#7e8792 var(--played))}
+[data-embedded] #playback-position::-webkit-slider-thumb{background:var(--demo-accent)}
+[data-embedded] #playback-position::-moz-range-thumb{background:var(--demo-accent)}
+[data-embedded] #playback-position::-moz-range-progress{background:var(--demo-accent)}
+@media(prefers-color-scheme:dark){:root[data-embedded]{--demo-ink:#fff2e3;--demo-surface:#293a44;--demo-line:#51616a;--demo-accent:#f2aa6b;--demo-hover:#31434d;--demo-active:#554232}}
+@media(max-width:550px){.player-controls{gap:10px;padding:10px 12px 16px}}
+</style>
+<main>
+<canvas id="film" width="1920" height="1080" aria-label="MicBridge"></canvas>
+<button id="playback-replay" type="button" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0-15.5-2M4 4v5h5M4 13a8.1 8.1 0 0 0 15.5 2M20 20v-5h-5"/></svg><span id="playback-replay-label"></span></button>
+<div class="player-controls" role="group" id="playback-controls">
+<button id="playback-toggle" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path id="playback-play-icon" d="m8 5 11 7-11 7Z" hidden/><path id="playback-pause-icon" d="M8 5v14M16 5v14"/></svg></button>
+<input id="playback-position" type="range" min="0" max="30.68" step="0.01" value="0">
+</div>
+</main><script type="module" src="./film.js?v=6960dd607256d6a0"></script>
+</html>

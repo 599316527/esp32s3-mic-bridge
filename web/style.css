@@ -115,6 +115,7 @@ button:not(:disabled) { cursor: pointer; }
 .help-accordion {
   inline-size: min(720px, 100%);
   align-self: start;
+  margin-block-start: 24px;
   color: var(--muted-ink);
   line-height: 1.55;
 }
@@ -172,6 +173,31 @@ button:not(:disabled) { cursor: pointer; }
 }
 
 .connection-panel > .connection-illustration { aspect-ratio: 3 / 1; }
+
+.connection-preview { position: relative; inline-size: min(520px, 100%); }
+.connection-preview:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.connection-preview > .connection-illustration { display: block; aspect-ratio: 3 / 1; }
+.connection-demo-expand { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; padding: 4px; opacity: 0.6; }
+.connection-preview:hover .connection-demo-expand, .connection-preview:focus-visible .connection-demo-expand { opacity: 1; background: var(--muted); }
+.connection-demo-expand svg { inline-size: 28px; block-size: 28px; }
+.connection-demo-dialog {
+  inline-size: min(1280px, calc(100vw - 2 * var(--gutter)), calc((100dvh - 2 * var(--gutter) - 144px) * 16 / 9));
+  max-block-size: calc(100dvh - 2 * var(--gutter));
+}
+
+.connection-demo {
+  position: relative;
+  inline-size: 100%;
+  padding-block-end: calc(56.25% + 76px);
+}
+
+.connection-demo iframe {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+}
 
 .brand {
   display: flex;

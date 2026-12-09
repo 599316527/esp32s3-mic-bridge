@@ -15,6 +15,7 @@ import {
   IconPlus, IconTrash, IconUsb,
 } from "@tabler/icons-react";
 import type { ConnectionKind } from "./api";
+import { ConnectionDemo } from "./connection-demo";
 import { DeviceControls } from "./device-controls";
 import { Button } from "./components/ui/button";
 import { ButtonGroup } from "./components/ui/button-group";
@@ -165,13 +166,7 @@ function App() {
               </TabsTrigger>
             </TabsList>
             <TabsContent value="bluetooth" className="connection-panel">
-              <img
-                className="connection-illustration"
-                src="/illustrations/bluetooth-routing.webp"
-                width="2172"
-                height="724"
-                alt={messages.bluetoothFlowAlt}
-              />
+              <ConnectionDemo />
               <Button
                 type="button"
                 size="lg"
