@@ -16,6 +16,13 @@ static atomic_int microphone_source = AUDIO_SOURCE_BLE;
 static esp_timer_handle_t profile_timer;
 static esp_timer_handle_t reconnect_timer;
 static bool speaker_mic_active;
+static atomic_uint speaker_audio_at_ms;
+
+bool usb_speaker_audio_active(void)
+{
+    const uint32_t stamp = atomic_load(&speaker_audio_at_ms);
+    return stamp != 0 && (uint32_t)(esp_timer_get_time() / 1000) - stamp < 500;
+}
 
 uint32_t usb_microphone_rate(void)
 {
@@ -49,6 +56,8 @@ static void apply_profile(void *arg)
         current_source == (int)audio_stream_selected_source()) return;
     tud_disconnect();
     atomic_store(&microphone_source, USB_PROFILE_DISCONNECTED);
+    atomic_store(&speaker_audio_at_ms, 0);
+    audio_stream_set_connected(AUDIO_SOURCE_USB, false);
     speaker_mic_active = false;
     audio_stream_usb(false);
     ESP_ERROR_CHECK(esp_timer_start_once(reconnect_timer, 300000));
@@ -133,6 +142,25 @@ bool tud_audio_tx_done_pre_load_cb(uint8_t rhport, uint8_t func_id,
     return tud_audio_write(packet, size) == size;
 }
 
+bool tud_audio_rx_done_post_read_cb(uint8_t rhport, uint16_t received, uint8_t func_id,
+                                   uint8_t ep_out, uint8_t alt)
+{
+    (void)rhport;
+    (void)ep_out;
+    (void)alt;
+    if (func_id == USB_SPEAKER_FUNCTION && received != 0) {
+        int16_t samples[AUDIO_MAX_PACKET_BYTES / sizeof(int16_t)];
+        const size_t bytes = tu_fifo_peek_n(tud_audio_n_get_ep_out_ff(func_id), samples, sizeof(samples));
+        for (size_t i = 0; i < bytes / sizeof(samples[0]); i++) {
+            if (samples[i] != 0) {
+                atomic_store(&speaker_audio_at_ms, (uint32_t)(esp_timer_get_time() / 1000));
+                break;
+            }
+        }
+    }
+    return true;
+}
+
 bool tud_audio_set_itf_cb(uint8_t rhport, const tusb_control_request_t *request)
 {
     (void)rhport;
@@ -161,6 +189,8 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, const tusb_control_request_t 
 void tud_umount_cb(void)
 {
     speaker_mic_active = false;
+    atomic_store(&speaker_audio_at_ms, 0);
+    audio_stream_set_connected(AUDIO_SOURCE_USB, false);
     audio_stream_usb(false);
     audio_stream_release(AUDIO_SOURCE_USB);
 }
@@ -168,6 +198,8 @@ void tud_umount_cb(void)
 void tud_suspend_cb(bool remote_wakeup)
 {
     (void)remote_wakeup;
+    audio_stream_set_connected(AUDIO_SOURCE_USB, false);
+    atomic_store(&speaker_audio_at_ms, 0);
     if (usb_microphone_source_ready(AUDIO_SOURCE_SPEAKER)) {
         tud_audio_n_clear_ep_out_ff(USB_SPEAKER_FUNCTION);
     }

@@ -3,6 +3,7 @@
 #include "device_identity.h"
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
+#include "usb_microphone.h"
 #endif
 #include "tusb.h"
 #include "usb_audio_link.h"
@@ -14,6 +15,7 @@
 #define USB_AUDIO_VERSION_REQUEST 0x44
 #define USB_DEVICE_NAME_REQUEST 0x45
 #define USB_DEVICE_RESTART_REQUEST 0x46
+#define USB_STREAM_REQUEST 0x47
 #define USB_AUDIO_HEADER_SIZE 12
 
 static stream_result_t last_result;
@@ -62,6 +64,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
     case USB_AUDIO_STATUS_REQUEST:
         if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
         if (stage != CONTROL_STAGE_SETUP) return true;
+#ifdef ESP_PLATFORM
+        if (usb_microphone_source_ready(AUDIO_SOURCE_USB)) {
+            audio_stream_set_connected(AUDIO_SOURCE_USB, true);
+        }
+#endif
         audio_protocol_status(status, last_result, 0, true, AUDIO_SOURCE_USB);
         return tud_control_xfer(rhport, request, status, sizeof(status));
     case USB_AUDIO_VERSION_REQUEST: {
@@ -111,6 +118,22 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
         return true;
     }
 #ifdef ESP_PLATFORM
+    case USB_STREAM_REQUEST: {
+        static uint8_t requests;
+        if (request->wIndex != USB_AUDIO_LINK_INTERFACE || request->wValue != 0) return false;
+        if (request->bmRequestType == 0xc1) {
+            if (stage != CONTROL_STAGE_SETUP) return true;
+            if (usb_microphone_source_ready(AUDIO_SOURCE_USB)) {
+                audio_stream_set_connected(AUDIO_SOURCE_USB, true);
+            }
+            requests = audio_protocol_stream_requests(AUDIO_SOURCE_USB);
+            return tud_control_xfer(rhport, request, &requests, sizeof(requests));
+        }
+        if (request->bmRequestType != 0x41 || request->wLength != 0) return false;
+        if (stage == CONTROL_STAGE_SETUP) return tud_control_status(rhport, request);
+        if (stage == CONTROL_STAGE_ACK) audio_stream_set_connected(AUDIO_SOURCE_USB, false);
+        return true;
+    }
     case USB_AUDIO_SELECT_REQUEST:
         if (request->bmRequestType != 0x41 || request->wIndex != USB_AUDIO_LINK_INTERFACE ||
             request->wLength != 0) return false;

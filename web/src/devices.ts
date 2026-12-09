@@ -37,7 +37,8 @@ type Entry = {
 
 const reconnectDelays = [1000, 2000, 4000, 8000] as const;
 
-export function createDevices(update: (state: DeviceState) => void, onLost: (device: Device) => void) {
+export function createDevices(update: (state: DeviceState) => void, onLost: (device: Device) => void,
+  onStreamRequest: () => void) {
   const entries = new Map<string, Entry>();
   const closing = new Set<string>();
   let choosing: ConnectionKind | undefined;
@@ -82,7 +83,8 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
     entry.device = { ...entry.device, state: "connecting", error: "" };
     publish();
     try {
-      const link = await connect(target, reason => disconnect(entry, link, reason), entry.bundledVersion, reconnecting);
+      const link = await connect(target, reason => disconnect(entry, link, reason),
+        entry.bundledVersion, reconnecting, onStreamRequest);
       const serial = link.deviceName?.serial ?? entry.serial;
       if (serial && [...entries.values()].some(other => other !== entry && other.serial === serial)) {
         await link.close();

@@ -8,8 +8,20 @@ esp_err_t audio_stream_init(void);
 #endif
 typedef enum { AUDIO_SOURCE_BLE, AUDIO_SOURCE_USB, AUDIO_SOURCE_SPEAKER } audio_source_t;
 
+#ifdef ESP_PLATFORM
+typedef struct {
+    stream_core_t stream;
+    audio_source_t source;
+    bool connected;
+    bool stopped;
+    bool disconnected_during_stream;
+} audio_indicator_status_t;
+
+audio_indicator_status_t audio_stream_indicator_status(void);
+void audio_stream_set_connected(audio_source_t source, bool connected);
+#endif
+
 stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument);
-void audio_stream_set_ble_connected(bool connected);
 stream_result_t audio_stream_select_source(audio_source_t source);
 audio_source_t audio_stream_selected_source(void);
 audio_source_t audio_stream_toggle_speaker(void);

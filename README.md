@@ -26,9 +26,9 @@ device's USB serial number, in uppercase hexadecimal.
   independently of whether the computer is capturing the USB microphone.
 - No router credentials, network authentication, or additional modules are needed.
 - Startup logs show the ESP-IDF version and detected memory sizes.
-- PSRAM is tested during startup. The GPIO48 RGB LED is off when stopped or
-  paused, red while loading, green while streaming, red and blue while
-  reloading after an underrun, and purple in speaker mode.
+- PSRAM is tested during startup. The GPIO48 RGB LED is off when disconnected
+  or stopped, dim green when connected or paused, and pulses green while
+  streaming. Losing the connection during a stream makes it pulse red.
 
 Connect the native USB data port to use `BridgeMic-XXXX` on macOS.
 Playback uses a 1 ms device clock independent of USB
@@ -38,10 +38,14 @@ device playback timeline. A delivery underrun pauses playback and shows a
 warning; playback resumes automatically after the selected duration of audio load.
 
 The ESP32-S3 starts in Bluetooth/USB streaming mode. With the board running,
-press **BOOT** to switch to USB speaker mode. After USB reconnects, select
+hold **BOOT** for one second to switch to USB speaker mode. The RGB LED
+flashes purple three times, then stays dim purple and pulses when speaker
+audio is present. After USB reconnects, select
 **BridgeIn-XXXX** as the computer's audio output and **BridgeMic-XXXX** as
 the recording input. The board routes the speaker audio into the microphone at
-48 kHz mono. Press **BOOT** again to return to Bluetooth/USB streaming.
+48 kHz mono. Hold **BOOT** again to return to Bluetooth/USB streaming.
+With the web app connected over Bluetooth or USB, tap **BOOT** to start, pause,
+or resume streaming the current track. The RGB LED turns white for one second.
 
 ## Use
 

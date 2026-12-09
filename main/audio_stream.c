@@ -10,7 +10,9 @@ static stream_core_t stream;
 static audio_source_t owner;
 static audio_source_t selected_source;
 static audio_source_t previous_stream_source;
-static bool ble_connected;
+static bool connected[AUDIO_SOURCE_SPEAKER];
+static bool stopped;
+static bool disconnected_during_stream;
 static SemaphoreHandle_t mutex;
 static uint8_t usb_packets[8][AUDIO_MAX_PACKET_BYTES];
 static uint8_t usb_packet_read;
@@ -34,10 +36,20 @@ esp_err_t audio_stream_init(void)
     return ESP_OK;
 }
 
-void audio_stream_set_ble_connected(bool connected)
+void audio_stream_set_connected(audio_source_t source, bool online)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    ble_connected = connected;
+    if (connected[source] != online) {
+        connected[source] = online;
+        if (!online && owner == source && stream.playback_requested &&
+            (stream.state == STREAM_PLAYING || stream.state == STREAM_ARMED ||
+             stream.state == STREAM_BUFFERING)) {
+            disconnected_during_stream = true;
+        } else if (online && source == selected_source) {
+            stopped = false;
+            disconnected_during_stream = false;
+        }
+    }
     xSemaphoreGive(mutex);
 }
 
@@ -53,11 +65,15 @@ stream_result_t audio_stream_select_source(audio_source_t source)
     if (source == selected_source || stream.state == STREAM_IDLE ||
         stream.state == STREAM_DONE || stream.state == STREAM_FAILED) {
         result = STREAM_OK;
-    } else if (source == AUDIO_SOURCE_USB && owner == AUDIO_SOURCE_BLE && !ble_connected) {
+    } else if (source == AUDIO_SOURCE_USB && owner == AUDIO_SOURCE_BLE && !connected[AUDIO_SOURCE_BLE]) {
         stream_core_stop(&stream);
         result = STREAM_OK;
     }
-    if (result == STREAM_OK) selected_source = source;
+    if (result == STREAM_OK && changed) {
+        selected_source = source;
+        stopped = false;
+        disconnected_during_stream = false;
+    }
     xSemaphoreGive(mutex);
     if (changed && result == STREAM_OK) usb_microphone_schedule_profile();
     return result;
@@ -81,6 +97,8 @@ audio_source_t audio_stream_toggle_speaker(void)
         selected_source = AUDIO_SOURCE_SPEAKER;
         stream_core_stop(&stream);
     }
+    stopped = false;
+    disconnected_during_stream = false;
     const audio_source_t source = selected_source;
     xSemaphoreGive(mutex);
     usb_microphone_schedule_profile();
@@ -103,12 +121,21 @@ stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint
         const uint32_t rate = source == AUDIO_SOURCE_USB ? AUDIO_USB_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
         if (selected_source == source && usb_microphone_source_ready(source)) {
             result = stream_core_begin(&stream, argument, rate);
-            if (result == STREAM_OK) owner = source;
+            if (result == STREAM_OK) {
+                owner = source;
+                stopped = false;
+                disconnected_during_stream = false;
+            }
         }
     } else if (owner == source && argument == stream.session) {
         switch (opcode) {
         case 2: result = stream_core_arm(&stream); break;
-        case 3: stream_core_stop(&stream); result = STREAM_OK; break;
+        case 3:
+            stream_core_stop(&stream);
+            stopped = true;
+            disconnected_during_stream = false;
+            result = STREAM_OK;
+            break;
         case 4: result = stream_core_pause(&stream); break;
         case 5: result = stream_core_resume(&stream); break;
         default: result = STREAM_INVALID; break;
@@ -141,6 +168,20 @@ stream_core_t audio_stream_status(void)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
     const stream_core_t status = stream;
+    xSemaphoreGive(mutex);
+    return status;
+}
+
+audio_indicator_status_t audio_stream_indicator_status(void)
+{
+    xSemaphoreTake(mutex, portMAX_DELAY);
+    const audio_indicator_status_t status = {
+        .stream = stream,
+        .source = selected_source,
+        .connected = selected_source != AUDIO_SOURCE_SPEAKER && connected[selected_source],
+        .stopped = stopped,
+        .disconnected_during_stream = disconnected_during_stream,
+    };
     xSemaphoreGive(mutex);
     return status;
 }

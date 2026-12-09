@@ -55,6 +55,10 @@ const devices = createDevices(current => {
   preloadFirst();
 }, device => {
   if (active?.started() && state.phase === "playing") notifyStreamDisconnected(device.name);
+}, () => {
+  if (state.controlling) return;
+  if (state.phase === "preloading") active?.start();
+  else void togglePlayback();
 });
 devices.setAutoReconnect(state.autoReconnect);
 

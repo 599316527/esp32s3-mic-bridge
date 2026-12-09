@@ -21,24 +21,59 @@
 
 static const char *TAG = "micbridge";
 static const gpio_num_t boot_button = GPIO_NUM_0;
-static const uint32_t led_brightness = 16;
 static atomic_bool restart_requested;
+
+enum { LED_DIM = 4, LED_BRIGHT = 8, BOOT_HOLD_MS = 1000 };
+typedef enum { LED_OFF, LED_CONNECTED, LED_STREAMING, LED_LINK_LOST,
+               LED_SPEAKER, LED_SPEAKER_AUDIO } led_mode_t;
 
 void audio_protocol_request_restart(void)
 {
     atomic_store(&restart_requested, true);
 }
 
-static uint32_t status_led_color(const stream_core_t *state, bool speaker)
+static led_mode_t status_led_mode(const audio_indicator_status_t *status)
 {
-    const uint32_t red = led_brightness << 16;
-    const uint32_t green = led_brightness << 8;
-    const uint32_t blue = led_brightness;
-    if (speaker) return (red >> 1) | blue;
-    if (state->state == STREAM_PLAYING) return green;
-    if (state->state == STREAM_BUFFERING) {
-        if (state->playback_requested) return red | blue;
-        if (state->received < state->total) return red;
+    if (status->source == AUDIO_SOURCE_SPEAKER) {
+        return usb_speaker_audio_active() ? LED_SPEAKER_AUDIO : LED_SPEAKER;
+    }
+    if (status->disconnected_during_stream) return LED_LINK_LOST;
+    const stream_core_t *stream = &status->stream;
+    if (!status->connected || status->stopped || stream->state == STREAM_DONE) return LED_OFF;
+    if (stream->playback_requested && (stream->state == STREAM_PLAYING ||
+        stream->state == STREAM_ARMED || stream->state == STREAM_BUFFERING)) return LED_STREAMING;
+    return LED_CONNECTED;
+}
+
+static uint32_t purple(uint32_t brightness)
+{
+    return ((brightness / 2) << 16) | brightness;
+}
+
+static uint32_t breathing_level(uint32_t elapsed_ms)
+{
+    const uint32_t phase = elapsed_ms % 4000;
+    if (phase >= 3000) return 0;
+    if (phase >= 1000 && phase < 2000) return LED_BRIGHT;
+    const uint32_t fade = phase < 1000 ? phase : 3000 - phase;
+    return 1 + (LED_BRIGHT - 1) * fade / 1000;
+}
+
+static uint32_t status_led_color(led_mode_t mode, uint32_t elapsed_ms)
+{
+    switch (mode) {
+    case LED_CONNECTED: return LED_DIM << 8;
+    case LED_SPEAKER: return purple(LED_DIM);
+    case LED_SPEAKER_AUDIO: return purple(breathing_level(elapsed_ms));
+    case LED_STREAMING: return breathing_level(elapsed_ms) << 8;
+    case LED_LINK_LOST: {
+        const uint32_t phase = elapsed_ms % 5000;
+        if (phase >= 2000) return 0;
+        const uint32_t edge = phase < 1000 ? phase : 2000 - phase;
+        const uint32_t level = edge < 250 ? 1 + (LED_BRIGHT - 1) * edge / 250 : LED_BRIGHT;
+        return level << 16;
+    }
+    case LED_OFF: return 0;
     }
     return 0;
 }
@@ -84,7 +119,11 @@ void app_main(void)
     uint32_t previous_color = 0;
     bool button_sample = gpio_get_level(boot_button) == 0;
     bool button_pressed = button_sample;
-    bool speaker = false;
+    int64_t pressed_at = -1;
+    int64_t show_white_until = 0;
+    int64_t speaker_flash_at = -900;
+    int64_t mode_started_at = 0;
+    led_mode_t mode = LED_OFF;
 
     while (1) {
         if (atomic_load(&restart_requested)) {
@@ -94,18 +133,43 @@ void app_main(void)
             vTaskDelay(pdMS_TO_TICKS(100));
             esp_restart();
         }
+        const int64_t now = esp_timer_get_time() / 1000;
         const bool pressed = gpio_get_level(boot_button) == 0;
+        bool short_press = false;
         if (pressed == button_sample && pressed != button_pressed) {
             button_pressed = pressed;
-            if (button_pressed) {
-                speaker = audio_stream_toggle_speaker() == AUDIO_SOURCE_SPEAKER;
-                ESP_LOGI(TAG, "Input mode: %s", speaker ? "USB speaker" : "Bluetooth/USB stream");
+            if (pressed) {
+                pressed_at = now;
+            } else {
+                short_press = pressed_at >= 0;
+                pressed_at = -1;
             }
         }
         button_sample = pressed;
+        if (pressed && pressed_at >= 0 && now - pressed_at >= BOOT_HOLD_MS) {
+            pressed_at = -1;
+            show_white_until = 0;
+            const bool speaker = audio_stream_toggle_speaker() == AUDIO_SOURCE_SPEAKER;
+            if (speaker) speaker_flash_at = now;
+            ESP_LOGI(TAG, "Input mode: %s", speaker ? "USB speaker" : "Bluetooth/USB stream");
+        }
 
-        const stream_core_t state = audio_stream_status();
-        const uint32_t color = status_led_color(&state, speaker);
+        const audio_indicator_status_t status = audio_stream_indicator_status();
+        const stream_core_t state = status.stream;
+        if (short_press && status.connected) {
+            audio_protocol_request_stream(status.source);
+            show_white_until = now + 1000;
+        }
+        const led_mode_t next_mode = status_led_mode(&status);
+        if (mode != next_mode) {
+            mode = next_mode;
+            mode_started_at = now;
+        }
+        uint32_t color = status_led_color(mode, now - mode_started_at);
+        if (status.source == AUDIO_SOURCE_SPEAKER && now - speaker_flash_at < 900) {
+            color = (now - speaker_flash_at) % 300 < 150 ? purple(LED_BRIGHT) : 0;
+        }
+        if (now < show_white_until) color = 0x010101 * LED_BRIGHT;
         if (color != previous_color) {
             ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, color >> 16, (color >> 8) & 0xff,
                                                color & 0xff));

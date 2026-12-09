@@ -15,5 +15,6 @@
 esp_err_t usb_microphone_init(void);
 void usb_microphone_schedule_profile(void);
 bool usb_microphone_source_ready(audio_source_t source);
+bool usb_speaker_audio_active(void);
 #endif
 uint32_t usb_microphone_rate(void);

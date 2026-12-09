@@ -4,6 +4,22 @@
 
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include <stdatomic.h>
+
+static atomic_uchar stream_requests[AUDIO_SOURCE_SPEAKER];
+
+void audio_protocol_request_stream(audio_source_t source)
+{
+    atomic_fetch_add(&stream_requests[source], 1);
+}
+
+uint8_t audio_protocol_stream_requests(audio_source_t source)
+{
+    return atomic_load(&stream_requests[source]);
+}
+#endif
+
 uint32_t audio_protocol_read32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 |

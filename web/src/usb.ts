@@ -23,9 +23,18 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
   deviceOpenings.set(device, opening);
   const events = new AbortController();
   let closing: Promise<void> | undefined;
-  const close = async (): Promise<void> => {
+  let releaseStreamButton: (() => Promise<void>) | undefined;
+  const close = async (graceful = false): Promise<void> => {
     events.abort();
-    if (deviceOpenings.get(device) === opening && device.opened) await (closing ??= device.close());
+    if (deviceOpenings.get(device) !== opening || !device.opened) return;
+    const release = releaseStreamButton;
+    await (closing ??= (async () => {
+      try {
+        if (graceful && release) await release();
+      } finally {
+        if (deviceOpenings.get(device) === opening && device.opened) await device.close();
+      }
+    })());
   };
   opening.addEventListener("abort", () => void close().catch(error => console.warn(error)),
     { once: true, signal: events.signal });
@@ -60,6 +69,17 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
       async readStatus(): Promise<DataView> {
         const result = await device.controlTransferIn(request(0x40), 40);
         if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        return result.data;
+      },
+      async readStreamRequest(): Promise<DataView | undefined> {
+        if (!sameProduct(device, esp32)) return undefined;
+        const result = await device.controlTransferIn(request(0x47), 1);
+        if (result.status === "stall") return undefined;
+        if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        releaseStreamButton ??= async () => {
+          const released = await device.controlTransferOut(request(0x47));
+          if (released.status !== "ok") throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        };
         return result.data;
       },
       async readName(): Promise<DataView | undefined> {

@@ -32,6 +32,18 @@ static const ble_uuid128_t status_uuid = AUDIO_UUID(4);
 static const ble_uuid128_t version_uuid = AUDIO_UUID(5);
 static const ble_uuid128_t name_uuid = AUDIO_UUID(6);
 static const ble_uuid128_t restart_uuid = AUDIO_UUID(7);
+static const ble_uuid128_t stream_request_uuid = AUDIO_UUID(8);
+
+static int access_stream_request(uint16_t connection, uint16_t handle,
+                                 struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    const uint8_t value = audio_protocol_stream_requests(AUDIO_SOURCE_BLE);
+    return os_mbuf_append(ctxt->om, &value, sizeof(value)) == 0 ?
+           0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
 
 static int access_restart(uint16_t connection, uint16_t handle,
                           struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -136,6 +148,9 @@ static const struct ble_gatt_svc_def services[] = {{
     }, {
         .uuid = &restart_uuid.u, .access_cb = access_restart,
         .flags = BLE_GATT_CHR_F_WRITE,
+    }, {
+        .uuid = &stream_request_uuid.u, .access_cb = access_stream_request,
+        .flags = BLE_GATT_CHR_F_READ,
     }, {0}},
 }, {0}};
 
@@ -175,7 +190,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             break;
         }
         ESP_LOGI(TAG, "connected handle=%u", event->connect.conn_handle);
-        audio_stream_set_ble_connected(true);
+        audio_stream_set_connected(AUDIO_SOURCE_BLE, true);
         audio_stream_select_source(AUDIO_SOURCE_BLE);
         link_handle = event->connect.conn_handle;
         link_step = 0;
@@ -183,7 +198,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnected reason=%d", event->disconnect.reason);
-        audio_stream_set_ble_connected(false);
+        audio_stream_set_connected(AUDIO_SOURCE_BLE, false);
         ble_npl_callout_stop(&link_timer);
         advertise();
         break;
