@@ -11,11 +11,12 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   IconAlertTriangle, IconBluetooth, IconBrandGithub, IconBroadcast, IconChevronDown,
-  IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled,
+  IconDeviceLaptop, IconDevices, IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled,
   IconPlus, IconTrash, IconUsb,
 } from "@tabler/icons-react";
 import type { ConnectionKind } from "./api";
 import { ConnectionDemo } from "./connection-demo";
+import { demoDownload } from "./demo-download";
 import { DeviceControls } from "./device-controls";
 import { Button } from "./components/ui/button";
 import { ButtonGroup } from "./components/ui/button-group";
@@ -112,6 +113,24 @@ function App() {
   const [firmwareVersions, setFirmwareVersions] = useState<FirmwareVersions | null>();
   const bundledVersion = firmwareVersions?.version;
   const filePicker = useRef<HTMLInputElement>(null);
+  const bluetoothIllustration = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    let unmounted = false;
+    const start = () => {
+      if (!unmounted) demoDownload.start();
+    };
+    const preloadAfterIllustration = () => {
+      const image = bluetoothIllustration.current;
+      if (image) void image.decode().then(start, start);
+      else start();
+    };
+    if (document.readyState === "complete") preloadAfterIllustration();
+    else window.addEventListener("load", preloadAfterIllustration, { once: true });
+    return () => {
+      unmounted = true;
+      window.removeEventListener("load", preloadAfterIllustration);
+    };
+  }, []);
   useEffect(() => {
     const request = new AbortController();
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
@@ -157,26 +176,36 @@ function App() {
             value={connectionTab}
             onValueChange={value => setConnectionTab(value === "usb" ? "usb" : "bluetooth")}
           >
-            <TabsList aria-label={messages.connectionMethod}>
+            <TabsList aria-label={messages.connectionScenario}>
               <TabsTrigger value="bluetooth" disabled={connecting}>
-                <IconBluetooth aria-hidden="true" />{messages.bluetoothTab}
+                <IconDevices aria-hidden="true" />{messages.bluetoothTab}
               </TabsTrigger>
               <TabsTrigger value="usb" disabled={connecting}>
-                <IconUsb aria-hidden="true" />{messages.usbTab}
+                <IconDeviceLaptop aria-hidden="true" />{messages.usbTab}
               </TabsTrigger>
             </TabsList>
             <TabsContent value="bluetooth" className="connection-panel">
-              <ConnectionDemo />
-              <Button
-                type="button"
-                size="lg"
-                className="connection-bluetooth-button min-h-11"
-                disabled={connecting || !bundledVersion}
-                onClick={() => connectDevice("bluetooth")}
-              >
-                <IconBluetooth aria-hidden="true" />
-                {state.choosing === "bluetooth" ? messages.connecting : messages.connectBluetooth}
-              </Button>
+              <img
+                ref={bluetoothIllustration}
+                className="connection-illustration"
+                src="/illustrations/bluetooth-routing.webp"
+                width="2172"
+                height="724"
+                alt={messages.bluetoothFlowAlt}
+              />
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <Button
+                  type="button"
+                  size="lg"
+                  className="connection-bluetooth-button min-h-11"
+                  disabled={connecting || !bundledVersion}
+                  onClick={() => connectDevice("bluetooth")}
+                >
+                  <IconBluetooth aria-hidden="true" />
+                  {state.choosing === "bluetooth" ? messages.connecting : messages.connectBluetooth}
+                </Button>
+                <ConnectionDemo />
+              </div>
             </TabsContent>
             <TabsContent value="usb" className="connection-panel">
               <img

@@ -1,1 +1,2 @@
-export const demoVersion = "6960dd607256d6a0";
+export const demoVersion = "adfa9465de15241b";
+export const demoScriptBytes = 575188;

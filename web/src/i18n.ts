@@ -1,9 +1,9 @@
 type Language = "zh" | "en";
 
 const en = {
-  connectionMethod: "Connection method",
-  bluetoothTab: "Bluetooth",
-  usbTab: "USB",
+  connectionScenario: "Use case",
+  bluetoothTab: "Across devices",
+  usbTab: "Same computer",
   brandIntro: "Send MP3 audio to a mic input",
   home: {
     help: "Help",
@@ -29,6 +29,10 @@ const en = {
   connectUsb: "Connect via USB",
   connecting: "Connecting…",
   bluetoothDemoTitle: "MicBridge setup demo",
+  bluetoothDemoWatch: "Watch demo",
+  bluetoothDemoLoading: "Downloading demo",
+  bluetoothDemoPreparing: "Starting demo",
+  bluetoothDemoFailed: "Couldn’t load the demo",
   bluetoothFlowAlt: "A computer pushes audio over Bluetooth to MicBridge, which sends its USB microphone signal to a phone.",
   usbFlowAlt: "One computer sends audio to MicBridge and receives its microphone audio through the same USB cable.",
   settings: "Settings",
@@ -186,9 +190,9 @@ const en = {
 };
 
 const zh: typeof en = {
-  connectionMethod: "连接方式",
-  bluetoothTab: "蓝牙",
-  usbTab: "USB",
+  connectionScenario: "使用场景",
+  bluetoothTab: "跨设备",
+  usbTab: "本机",
   brandIntro: "把mp3送入麦克风",
   home: {
     help: "帮助",
@@ -214,6 +218,10 @@ const zh: typeof en = {
   connectUsb: "USB连接",
   connecting: "正在连接",
   bluetoothDemoTitle: "MicBridge 使用演示",
+  bluetoothDemoWatch: "查看演示",
+  bluetoothDemoLoading: "正在下载演示",
+  bluetoothDemoPreparing: "正在启动演示",
+  bluetoothDemoFailed: "无法加载演示",
   bluetoothFlowAlt: "电脑通过蓝牙向 MicBridge 推送音频，MicBridge 再通过 USB 麦克风向手机输出音频。",
   usbFlowAlt: "同一台电脑通过 USB 向 MicBridge 发送音频，并通过同一根线接收麦克风音频。",
   settings: "设置",
