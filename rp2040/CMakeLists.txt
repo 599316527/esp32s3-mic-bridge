@@ -18,6 +18,7 @@ add_executable(micbridge_rp2040
     offline_flash.c
     ../main/device_name.c
     ../main/stream_core.c
+    ../main/stream_opus.c
     ../main/audio_protocol.c
     ../main/offline_audio.c
     ../main/offline_opus.c

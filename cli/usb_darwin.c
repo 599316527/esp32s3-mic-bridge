@@ -116,10 +116,10 @@ void bridge_usb_close(bridge_usb_link *link)
     free(link->bulk);
 }
 
-IOReturn bridge_usb_control(const bridge_usb_link *link, UInt8 type, UInt8 request,
+IOReturn bridge_usb_control(const bridge_usb_link *link, UInt8 type, UInt8 request, UInt16 value,
                            void *data, UInt16 size, UInt32 *actual)
 {
-    IOUSBDevRequestTO req = { .bmRequestType = type, .bRequest = request, .wIndex = link->number,
+    IOUSBDevRequestTO req = { .bmRequestType = type, .bRequest = request, .wValue = value, .wIndex = link->number,
         .wLength = size, .pData = data, .noDataTimeout = 2000, .completionTimeout = 2000 };
     IOReturn result = (*link->interface)->ControlRequestTO(link->interface, 0, &req);
     *actual = req.wLenDone;

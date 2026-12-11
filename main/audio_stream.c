@@ -1,4 +1,5 @@
 #include "audio_stream.h"
+#include "stream_opus.h"
 #include "audio_protocol.h"
 #include "offline_opus.h"
 #include "esp_timer.h"
@@ -228,11 +229,12 @@ stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint
     } else if (opcode == 6) {
         result = stream_core_set_prefill_seconds(&stream, argument);
         if (result == STREAM_OK) selected_source = source;
-    } else if (opcode == 1 || opcode == AUDIO_COMMAND_BEGIN_STEREO) {
+    } else if (opcode == 1 || opcode == AUDIO_COMMAND_BEGIN_STEREO || opcode == AUDIO_COMMAND_BEGIN_OPUS) {
+        const bool compressed = opcode == AUDIO_COMMAND_BEGIN_OPUS;
         const uint32_t channels = opcode == 1 ? 1 : 2;
         if (selected_source == source && usb_microphone_source_ready(source) &&
-            AUDIO_FORMAT_CHANNELS(current_format) == channels) {
-            result = stream_core_begin(&stream, argument, current_format);
+            (compressed || AUDIO_FORMAT_CHANNELS(current_format) == channels)) {
+            result = stream_audio_begin(&stream, argument, current_format, compressed);
             if (result == STREAM_OK) {
                 owner = source;
                 stopped = false;
@@ -332,7 +334,7 @@ void audio_stream_clock(void)
             }
         }
     } else {
-        stream_core_render(&stream, packet,
+        stream_audio_render(&stream, packet,
             AUDIO_FORMAT_RATE(stream.format) * AUDIO_FORMAT_CHANNELS(stream.format) * 2u / 1000u);
     }
     if (stream.usb_active) {

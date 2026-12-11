@@ -5,6 +5,11 @@ import { usbPayloadBytes } from "./usb";
 
 const blePayloadBytes = 486;
 
+export type UploadAudio = ArrayBuffer | {
+  readonly byteLength: number;
+  read(offset: number, size: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+};
+
 export type PreparedAudio = {
   readonly session: number;
   readonly offset: number;
@@ -13,11 +18,11 @@ export type PreparedAudio = {
   readonly sourceOffset: number;
 };
 
-async function transferUntil(device: AudioConnection, pcm: ArrayBuffer, prepared: PreparedAudio, limit: number,
+async function transferUntil(device: AudioConnection, data: UploadAudio, prepared: PreparedAudio, limit: number,
   signal: AbortSignal, update: (status: AudioStatus) => void, keepLoading = () => true): Promise<number> {
   let offset = prepared.offset;
   if (offset >= limit || !keepLoading()) return offset;
-  const audio = new Uint8Array(pcm, prepared.sourceOffset);
+  const audio = data instanceof ArrayBuffer ? new Uint8Array(data, prepared.sourceOffset) : data;
   let status = await device.readAudio();
   const bluetooth = status.mtu !== 0;
   const waitForAck = status.mtu >= audioStatusBytes + 3 ? device.waitForAudioAck : undefined;
@@ -50,7 +55,11 @@ async function transferUntil(device: AudioConnection, pcm: ArrayBuffer, prepared
       const header = new DataView(packet.buffer);
       header.setUint32(0, prepared.session, true);
       header.setUint32(4, offset, true);
-      packet.set(audio.subarray(offset, offset + size), 8);
+      const chunk = audio instanceof Uint8Array
+        ? audio.subarray(offset, offset + size)
+        : await audio.read(offset, size, signal);
+      signal.throwIfAborted();
+      packet.set(chunk, 8);
       await device.sendPacket(packet);
       offset += size;
     }
@@ -66,7 +75,7 @@ async function transferUntil(device: AudioConnection, pcm: ArrayBuffer, prepared
   }
 }
 
-export async function prepare(device: AudioConnection, pcm: ArrayBuffer, prefillSeconds: number, signal: AbortSignal,
+export async function prepare(device: AudioConnection, pcm: UploadAudio, prefillSeconds: number, signal: AbortSignal,
   update: (status: AudioStatus) => void, sourceOffset = 0): Promise<PreparedAudio> {
   signal.throwIfAborted();
   await device.control("prefill", prefillSeconds);
@@ -81,7 +90,7 @@ export async function prepare(device: AudioConnection, pcm: ArrayBuffer, prefill
   }
   signal.throwIfAborted();
   const total = pcm.byteLength - sourceOffset;
-  status = await device.control("begin", total);
+  status = await device.control(pcm instanceof ArrayBuffer ? "begin" : "beginOpus", total);
   const prepared = {
     session: status.session,
     offset: 0,
@@ -95,13 +104,13 @@ export async function prepare(device: AudioConnection, pcm: ArrayBuffer, prefill
   return { ...prepared, offset };
 }
 
-export async function continuePreloading(device: AudioConnection, pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,
+export async function continuePreloading(device: AudioConnection, pcm: UploadAudio, prepared: PreparedAudio, signal: AbortSignal,
   update: (status: AudioStatus) => void, keepLoading: () => boolean): Promise<PreparedAudio> {
   const offset = await transferUntil(device, pcm, prepared, prepared.preloadLimit, signal, update, keepLoading);
   return { ...prepared, offset };
 }
 
-export async function play(device: AudioConnection, pcm: ArrayBuffer, prepared: PreparedAudio, signal: AbortSignal,
+export async function play(device: AudioConnection, pcm: UploadAudio, prepared: PreparedAudio, signal: AbortSignal,
   update: (status: AudioStatus) => void): Promise<void> {
   signal.throwIfAborted();
   const status = await device.control("play", prepared.session);

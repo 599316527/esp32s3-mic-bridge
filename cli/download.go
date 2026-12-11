@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -16,8 +21,11 @@ const (
 	storeAbort   = 3
 	storeData    = 4
 	storeReplace = 5
+	storeDelete  = 6
 	storeSector  = 4096
 	storeHeader  = 256
+	storeNameMax = 64
+	storeOpus    = 1 << 31
 )
 
 var errStorageUnsupported = errors.New("update the device firmware to download audio")
@@ -37,6 +45,27 @@ type downloadReport struct {
 	Used      uint32
 	Capacity  uint32
 	Truncated string
+	Deleted   int
+	Initial   uint32
+}
+
+type downloadTrack struct {
+	Path      string `json:"path"`
+	Rate      uint32 `json:"sampleRate,omitempty"`
+	Channels  uint8  `json:"channels,omitempty"`
+	Compress  bool   `json:"compress,omitempty"`
+	StoreName bool   `json:"storeName,omitempty"`
+}
+
+type preparedTrack struct {
+	path, name string
+	format     uint32
+	data       []byte
+	shortened  bool
+}
+
+func (t preparedTrack) allocated() uint32 {
+	return (uint32(len(t.data)) + storeHeader + storeSector - 1) &^ (storeSector - 1)
 }
 
 func readStore(l link) (storageStatus, error) {
@@ -59,36 +88,117 @@ func readStore(l link) (storageStatus, error) {
 	return status, nil
 }
 
-func (d *daemon) download(ctx context.Context, req request) (downloadReport, error) {
-	var report downloadReport
-	if !validSampleRate(req.Rate) || (req.Channels != 1 && req.Channels != 2) || len(req.Files) == 0 {
-		return report, errors.New("provide WAV files, sample rate, and channel count")
-	}
+func firmwareAtLeast(version string, major, minor, patch int) bool {
+	installed, valid := versionParts(version)
+	return valid && slices.Compare(installed[:], []int{major, minor, patch}) >= 0
+}
+
+func (d *daemon) beginStorage() (link, error) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.link == nil {
-		d.mu.Unlock()
-		return report, errNoConnection
+		return nil, errNoConnection
 	}
 	if d.writing || d.streamActive {
-		d.mu.Unlock()
-		return report, errors.New("stop streaming or wait for the active download")
+		return nil, errors.New("stop streaming or wait for the active storage operation")
 	}
 	d.writing = true
-	l := d.link
+	return d.link, nil
+}
+
+func (d *daemon) endStorage() {
+	d.mu.Lock()
+	d.writing = false
+	d.transfer = storageStatus{}
 	d.mu.Unlock()
-	defer func() {
-		d.mu.Lock()
-		d.writing = false
-		d.mu.Unlock()
-	}()
+}
+
+func (d *daemon) reportTransfer(capacity, used, total, received uint32) {
+	d.mu.Lock()
+	d.transfer = storageStatus{Capacity: capacity, Used: used, Total: total, Received: received}
+	d.mu.Unlock()
+}
+
+func (d *daemon) download(ctx context.Context, req request) (downloadReport, error) {
+	var report downloadReport
+	tracks := req.Tracks
+	for _, path := range req.Files {
+		tracks = append(tracks, downloadTrack{path, req.Rate, req.Channels, req.Compress, req.StoreNames})
+	}
+	if len(tracks) == 0 && len(req.Indexes) == 0 {
+		return report, errors.New("provide audio files or device file numbers to delete")
+	}
+	if req.Overwrite && len(req.Indexes) != 0 {
+		return report, errors.New("choose --overwrite or --delete")
+	}
+	l, err := d.beginStorage()
+	if err != nil {
+		return report, err
+	}
+	defer d.endStorage()
+	for _, track := range tracks {
+		if track.Path == "" || (track.Rate != 0 && !validSampleRate(track.Rate)) || track.Channels > 2 {
+			return report, fmt.Errorf("invalid offline format for %q", track.Path)
+		}
+		if track.Compress && !firmwareAtLeast(d.firmware, 0, 2, 14) {
+			return report, errors.New("update the device firmware to store Opus audio")
+		}
+		if track.StoreName && !firmwareAtLeast(d.firmware, 0, 2, 15) {
+			return report, errors.New("update the device firmware to save file names")
+		}
+	}
 
 	status, err := readStore(l)
 	if err != nil {
 		return report, err
 	}
-	report.Used, report.Capacity = status.Used, status.Capacity
+	if status.Total != 0 {
+		return report, errDownloading
+	}
+	report.Used, report.Capacity, report.Initial = status.Used, status.Capacity, status.Used
+	baseUsed := status.Used
+	if req.Overwrite {
+		baseUsed = 0
+	}
+	var deleting offlineReport
+	if len(req.Indexes) > 0 {
+		if !firmwareAtLeast(d.firmware, 0, 2, 16) {
+			return report, errors.New("update the device firmware to delete offline files")
+		}
+		deleting, err = editOfflineFiles(ctx, l, status, req.Indexes, true, nil)
+		if err != nil {
+			return report, err
+		}
+		baseUsed = deleting.Used
+	}
+	used := baseUsed
+	var prepared []preparedTrack
+	for _, track := range tracks {
+		free := report.Capacity - used
+		if free <= storeHeader {
+			if len(prepared) == 0 {
+				return report, errors.New("device storage is full")
+			}
+			break
+		}
+		if track.Rate == 0 {
+			track.Rate = uint32(d.sampleRate)
+		}
+		if track.Channels == 0 {
+			track.Channels = d.channels
+		}
+		audio, err := prepareDownload(ctx, track, free-storeHeader)
+		if err != nil {
+			return report, fmt.Errorf("%s: %w", track.Path, err)
+		}
+		used += audio.allocated()
+		prepared = append(prepared, audio)
+		if audio.shortened {
+			break
+		}
+	}
 	packetSize := 4084
-	if d.Transport == bt {
+	if d.Transport == bt && !req.Plan && len(prepared) > 0 {
 		s, err := readStatus(l, bt)
 		if err != nil {
 			return report, err
@@ -98,89 +208,144 @@ func (d *daemon) download(ctx context.Context, req request) (downloadReport, err
 			return report, errors.New("Bluetooth connection is not ready for audio data")
 		}
 	}
-	for _, path := range req.Files {
+	if len(req.Indexes) > 0 {
+		if !req.Plan {
+			current, err := readStore(l)
+			if err != nil {
+				return report, err
+			}
+			deleting, err = editOfflineFiles(ctx, l, current, req.Indexes, false, &deleting.revision)
+			report.Used, report.Deleted = deleting.Used, deleting.Deleted
+			if err != nil {
+				return report, err
+			}
+		}
+		report.Used, report.Deleted = deleting.Used, deleting.Deleted
+	}
+	for _, audio := range prepared {
 		replace := req.Overwrite && report.Count == 0
 		used := report.Used
 		if replace {
 			used = 0
 		}
-		free := report.Capacity - used
-		if free <= storeHeader {
-			if report.Count == 0 {
-				return report, errors.New("device storage is full")
+		if !req.Plan {
+			err := writeDownload(ctx, d.Transport, l, audio, used, packetSize, replace, func(received uint32) {
+				d.reportTransfer(report.Capacity, used, uint32(len(audio.data)), received)
+			})
+			if err != nil {
+				return report, fmt.Errorf("%s: %w", audio.path, err)
 			}
-			break
-		}
-		written, truncated, err := downloadFile(ctx, d.Transport, l, path, req.Rate, req.Channels, free, packetSize, replace)
-		if err != nil {
-			return report, fmt.Errorf("%s: %w", path, err)
 		}
 		report.Count++
-		report.Bytes += written
-		report.Used = used + ((written + storeHeader + storeSector - 1) &^ (storeSector - 1))
-		if truncated {
-			report.Truncated = path
-			break
+		report.Bytes += uint32(len(audio.data))
+		report.Used = used + audio.allocated()
+		if audio.shortened {
+			report.Truncated = audio.path
 		}
 	}
 	return report, nil
 }
 
-func downloadFile(ctx context.Context, mode transport, l link, path string, rate uint32, channels uint8,
-	free uint32, packetSize int, replace bool) (uint32, bool, error) {
-	f, err := openAudio(path)
-	if err != nil {
-		return 0, false, err
+func storageFileName(path string) string {
+	name := strings.ToValidUTF8(filepath.Base(path), "�")
+	if len(name) <= storeNameMax {
+		return name
 	}
-	defer f.Close()
-	size, err := seekPCM(f, uint16(rate), channels)
-	if err != nil {
-		return 0, false, err
+	ext := filepath.Ext(name)
+	suffix := "…"
+	if len(ext) < len(name) && len(ext)+len(suffix) <= storeNameMax {
+		suffix += ext
 	}
-	payload := min(size, free-storeHeader)
-	payload -= payload % uint32(channels*2)
-	var start [9]byte
+	budget := storeNameMax - len(suffix)
+	for budget > 0 && !utf8.RuneStart(name[budget]) {
+		budget--
+	}
+	return name[:budget] + suffix
+}
+
+func prepareDownload(ctx context.Context, track downloadTrack, limit uint32) (preparedTrack, error) {
+	t := preparedTrack{path: track.Path}
+	if track.StoreName {
+		t.name = storageFileName(track.Path)
+	}
+	if track.Compress {
+		if !validSampleRate(track.Rate) || (track.Channels != 1 && track.Channels != 2) {
+			return t, errors.New("specify the Opus playback rate and channel count")
+		}
+		var err error
+		t.format = storeOpus | track.Rate | uint32(track.Channels)<<16
+		t.data, t.shortened, err = prepareOpus(ctx, track.Path, track.Channels, limit)
+		return t, err
+	}
+	pcm, err := preparePCM(ctx, track.Path, track.Rate, track.Channels, limit)
+	if err != nil {
+		return t, err
+	}
+	defer pcm.Close()
+	payload := min(pcm.bytes, limit)
+	payload -= payload % uint32(pcm.channels*2)
+	t.data = make([]byte, payload)
+	t.shortened = payload < pcm.bytes
+	t.format = pcm.rate | uint32(pcm.channels)<<16
+	_, err = io.ReadFull(pcm, t.data)
+	return t, err
+}
+
+func writeDownload(ctx context.Context, mode transport, l link, track preparedTrack,
+	used uint32, packetSize int, replace bool, progress func(uint32)) error {
+	payload := uint32(len(track.data))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !replace {
+		status, err := readStore(l)
+		if err != nil {
+			return err
+		}
+		if status.Used != used || status.Total != 0 {
+			return errors.New("device storage changed before transfer")
+		}
+	}
+	start := make([]byte, 9+len(track.name))
 	start[0] = storeBegin
 	if replace {
 		start[0] = storeReplace
 	}
-	binary.LittleEndian.PutUint32(start[1:], rate|uint32(channels)<<16)
+	binary.LittleEndian.PutUint32(start[1:], track.format)
 	binary.LittleEndian.PutUint32(start[5:], payload)
-	if err := ctx.Err(); err != nil {
-		return 0, false, err
-	}
-	if err := l.storeCommand(start[:]); err != nil {
-		return 0, false, err
+	copy(start[9:], track.name)
+	if err := l.storeCommand(start); err != nil {
+		return err
 	}
 	status, err := readStore(l)
 	if err != nil {
-		return 0, false, errors.Join(err, l.storeCommand([]byte{storeAbort}))
+		return errors.Join(err, l.storeCommand([]byte{storeAbort}))
 	}
 	if status.Result != 0 || status.Total != payload {
-		return 0, false, errors.New("device rejected the download; stop streaming and check free space")
+		return errors.New("device rejected the download; stop streaming and check free space")
 	}
-	if replace && status.Used != 0 {
-		return 0, false, errors.Join(errors.New("device did not start overwriting audio"), l.storeCommand([]byte{storeAbort}))
+	if status.Used != used {
+		return errors.Join(errors.New("device storage changed during transfer"), l.storeCommand([]byte{storeAbort}))
 	}
-	initialUsed := status.Used
-	if err := writeStoredPCM(ctx, mode, l, f, payload, packetSize); err != nil {
-		return 0, false, errors.Join(err, l.storeCommand([]byte{storeAbort}))
+	progress(0)
+	if err := writeStoredPCM(ctx, mode, l, bytes.NewReader(track.data), payload, packetSize, progress); err != nil {
+		return errors.Join(err, l.storeCommand([]byte{storeAbort}))
 	}
 	if err := l.storeCommand([]byte{storeFinish}); err != nil {
-		return 0, false, errors.Join(err, l.storeCommand([]byte{storeAbort}))
+		return errors.Join(err, l.storeCommand([]byte{storeAbort}))
 	}
 	status, err = readStore(l)
 	if err != nil {
-		return 0, false, errors.Join(err, l.storeCommand([]byte{storeAbort}))
+		return errors.Join(err, l.storeCommand([]byte{storeAbort}))
 	}
-	allocated := (payload + storeHeader + storeSector - 1) &^ (storeSector - 1)
-	if status.Result != 0 || status.Total != 0 || status.Used != initialUsed+allocated {
-		return 0, false, errors.Join(errors.New("device did not commit the audio file"), l.storeCommand([]byte{storeAbort}))
+	if status.Result != 0 || status.Total != 0 || status.Used != used+track.allocated() {
+		return errors.Join(errors.New("device did not commit the audio file"), l.storeCommand([]byte{storeAbort}))
 	}
-	return payload, payload < size, nil
+	return nil
 }
 
-func writeStoredPCM(ctx context.Context, mode transport, l link, source io.Reader, total uint32, packetSize int) error {
+func writeStoredPCM(ctx context.Context, mode transport, l link, source io.Reader, total uint32, packetSize int,
+	progress func(uint32)) error {
 	packet := make([]byte, packetSize+5)
 	packet[0] = storeData
 	for offset := uint32(0); offset < total; {
@@ -222,6 +387,7 @@ func writeStoredPCM(ctx context.Context, mode transport, l link, source io.Reade
 			}
 		}
 		offset += size
+		progress(offset)
 	}
 	return nil
 }

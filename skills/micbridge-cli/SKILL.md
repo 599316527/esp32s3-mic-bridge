@@ -1,6 +1,6 @@
 ---
 name: micbridge-cli
-description: 介绍已下载的 micbridge 命令行工具的用法。适用于在 macOS 或 Windows 上通过 USB 或蓝牙发现和连接 MicBridge 设备、向设备推送音频、控制推流或排查相关问题。
+description: 介绍已下载的 MicBridge CLI 的用法。适用于在 macOS 或 Windows 上发现和连接 MicBridge 设备、管理播放列表和推流、写入离线音频、修改设备设置及刷写固件。
 ---
 
 # MicBridge CLI 使用说明
@@ -29,37 +29,40 @@ MicBridge 将电脑上的音频送到开发板，再从开发板的原生 USB �
 
 - `micbridge pair usb DEVICE_ID` 验证目标并保存该链路的默认设备，之后可用 `micbridge connect usb` 连接。
 - `micbridge connect usb DEVICE_ID` 可直接连接指定设备。连接蓝牙时，把上述命令里的 `usb` 换成 `bt`。
-- CLI 在后台保留一条活动连接。切换链路或设备前运行 `micbridge disconnect`。`micbridge -s DEVICE_ID status` 要求当前连接匹配给出的 ID。
+- 分别执行 `connect` 可同时连接多块板。推流和控制命令默认面向全部已连接设备，可用 `-s DEVICE_ID` 指定一台。修改设置和操作离线文件时，多台设备在线则必须指定一台。
 
 ## 推流和控制
 
-用 `micbridge rename pico` 保存设备名称后缀，重启开发板后更新系统里的设备名称。
-用 `micbridge sample-rate 24000` 设置当前链路的麦克风采样率。可选值为
-`16000`、`24000`、`32000`、`48000`。用 `micbridge channels 1` 设置单声道，
-或用 `micbridge channels 2` 设置双声道。蓝牙与 USB 分别保存设置。
+用 `micbridge configure --name desk --sample-rate 24000 --channels 1 --restart` 保存设备名称后缀、当前链路的麦克风格式并重启。也可分别使用 `rename`、`sample-rate`、`channels`、`restart`。
 
-输入格式为 PCM16 WAV。需要转换时，可用 FFmpeg 输出新文件：
+`micbridge stream a.mp3 b.wav` 按顺序推流，加 `--loop` 循环。格式匹配的 PCM16 WAV 可直接推流，其他格式和格式转换需要 PATH 中的 FFmpeg。默认预加载 1 秒，短音频加载完即可开始。
+使用 `micbridge stream --compress a.mp3` 可通过 Opus 压缩推流，需要 v0.3.1 或更新的固件，以及支持 libopus 的 FFmpeg。`micbridge settings compression on` 可保存推流压缩偏好。
 
-```sh
-ffmpeg -i "input.mp3" -ac 2 -ar 48000 -c:a pcm_s16le "audio-48k.wav"
-ffmpeg -i "input.mp3" -ac 1 -ar 16000 -c:a pcm_s16le "audio-16k.wav"
-```
-
-连接后用 `micbridge status` 查看采样率和声道数，选择格式一致的 WAV 文件。例如，48 kHz 双声道时运行 `micbridge stream "audio-48k.wav" --preload 3`。`push` 是 `stream` 的别名。预加载默认 3 秒，可设 3–30 秒，实际预加载受设备缓冲容量限制。推流命令持续到设备处理结束，可在另一个终端执行：
+用 `playlist add`、`playlist list`、`playlist move`、`playlist remove`、`playlist clear` 管理本地播放列表。`playlist play` 开始推流。`playlist preload` 先加载首个文件，之后在另一终端运行 `micbridge resume`。用 `settings loop on`、`settings auto-reconnect on`、`settings notifications off` 修改本地设置。推流断开通知显示在终端。
 
 | 命令 | 作用 |
 | --- | --- |
-| `micbridge status` | 查看连接设备、固件版本、当前状态、采样率、声道数、已输出字节数和欠载次数 |
+| `micbridge status` / `micbridge watch` | 查看或持续显示连接、加载、推流和传输状态 |
 | `micbridge pause` / `micbridge resume` | 暂停或继续当前推流 |
 | `micbridge stop` | 结束当前推流并保留连接 |
+| `micbridge reconnect` / `micbridge disconnect` | 重连或释放设备连接 |
 
 ## 下载到设备
 
-先连接设备并停止推流。使用 `micbridge download --sample-rate 48000 --channels 2 a.wav b.wav`
-将 PCM16 WAV 写入设备。文件的采样率和声道数要与参数一致。文件按顺序写入，最后一首仅写入剩余空间可容纳的部分。
-默认追加，也可显式指定 `--append`。使用 `--overwrite` 从头写入并覆盖设备中的离线音频。
+先连接设备并停止推流。`micbridge download --compress --store-filenames a.mp3 b.wav` 将音频编码为 Opus，并在设备上保留文件名。压缩需要 PATH 中的 FFmpeg，且支持 libopus。省略 `--compress` 时写入 PCM16。
+
+离线播放默认使用设备当前的麦克风格式。用 `--sample-rate` 和 `--channels` 单独设置离线格式。用 `--manifest tracks.json` 指定每个文件的设置，JSON 数组内每项支持 `path`、`sampleRate`、`channels`、`compress`、`storeName`。
+
+下载默认追加，最后一首仅写入剩余空间可容纳的部分。`--overwrite` 覆盖全部离线音频。`offline list` 查看设备文件及编号，`offline delete 1 3` 删除指定文件。`download --delete 1,3 new.wav` 在一次操作中删除并写入，加 `--plan` 可先预览空间占用。
+
 执行 `micbridge disconnect` 后，按 ESP32-S3 的 BOOT 或 Pico 的 BOOTSEL 播放或暂停离线音频。
-| `micbridge disconnect` | 释放设备连接 |
+
+## 刷固件
+
+- ESP32-S3 使用 `micbridge flash esp32s3 --port 串口节点`，要求 PATH 中有 esptool v5。手动进入下载模式后可加 `--manual-boot`。
+- Pico 进入 BOOTSEL 后使用 `micbridge flash pico`，要求 PATH 中有 picotool。
+- 加 `--source web/dist` 使用本地构建。加 `--erase-flash` 清空设备内的离线音频和设置。
+- `micbridge version` 查看 CLI 和同一发行版的固件版本。
 
 ## 常见问题
 

@@ -96,7 +96,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
     }
     case USB_AUDIO_STORE_REQUEST: {
         static uint8_t space[OFFLINE_STATUS_SIZE];
-        static uint8_t request_data[9];
+        static uint8_t request_data[OFFLINE_BEGIN_BYTES + OFFLINE_NAME_BYTES];
         if (request->wIndex != USB_AUDIO_LINK_INTERFACE || request->wValue != 0) return false;
         if (request->bmRequestType == 0xc1) {
             if (stage != CONTROL_STAGE_SETUP) return true;
@@ -106,7 +106,8 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
             audio_protocol_store_status(AUDIO_SOURCE_USB, space);
             return tud_control_xfer(rhport, request, space, sizeof(space));
         }
-        if (request->bmRequestType != 0x41 || (request->wLength != 1 && request->wLength != sizeof(request_data))) return false;
+        if (request->bmRequestType != 0x41 || (request->wLength != 1 &&
+            (request->wLength < OFFLINE_BEGIN_BYTES || request->wLength > sizeof(request_data)))) return false;
         if (stage == CONTROL_STAGE_SETUP) return tud_control_xfer(rhport, request, request_data, request->wLength);
         if (stage == CONTROL_STAGE_DATA) {
             audio_stream_set_connected(AUDIO_SOURCE_USB, true);

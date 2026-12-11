@@ -88,18 +88,38 @@ void audio_protocol_store_status(audio_source_t source, uint8_t value[OFFLINE_ST
 
 size_t audio_protocol_store_segments(uint16_t sector, uint8_t value[OFFLINE_SEGMENTS_SIZE])
 {
-    const bool durations = sector & 0x8000u;
-    uint32_t offset = (uint32_t)(sector & 0x7fffu) * OFFLINE_SECTOR;
+    const bool formats = (sector & 0xc000u) == 0xc000u;
+    const bool names = sector & 0x4000u;
+    const bool durations = names || (sector & 0x8000u);
+    const size_t fixed_size = sizeof(uint32_t) + (durations ? sizeof(uint32_t) : 0) +
+        (formats ? sizeof(uint32_t) : 0) + (names ? 1 : 0);
+    uint32_t offset = (uint32_t)(sector & 0x3fffu) * OFFLINE_SECTOR;
     size_t length = 0;
     audio_stream_lock();
-    while (length < OFFLINE_SEGMENTS_SIZE) {
+    if (formats) {
+        write32(value, offline_audio_revision());
+        length += sizeof(uint32_t);
+    }
+    while (fixed_size <= OFFLINE_SEGMENTS_SIZE - length) {
         const uint32_t size = offline_audio_segment_size(offset);
         if (!size) break;
+        uint8_t name[OFFLINE_NAME_BYTES];
+        const size_t name_length = names ? offline_audio_segment_name(offset, name) : 0;
+        if (fixed_size + name_length > OFFLINE_SEGMENTS_SIZE - length) break;
         write32(value + length, size);
         length += sizeof(size);
         if (durations) {
             write32(value + length, offline_audio_segment_ms(offset));
             length += sizeof(uint32_t);
+        }
+        if (formats) {
+            write32(value + length, offline_audio_segment_format(offset));
+            length += sizeof(uint32_t);
+        }
+        if (names) {
+            value[length++] = name_length;
+            memcpy(value + length, name, name_length);
+            length += name_length;
         }
         offset += size;
     }
@@ -111,16 +131,23 @@ stream_result_t audio_protocol_store_command(audio_source_t source, const uint8_
 {
     audio_stream_lock();
     stream_result_t result = STREAM_INVALID;
-    if (size == 9 && (value[0] == OFFLINE_BEGIN || value[0] == OFFLINE_REPLACE)) {
+    if (size >= OFFLINE_BEGIN_BYTES && size <= OFFLINE_BEGIN_BYTES + OFFLINE_NAME_BYTES &&
+        (value[0] == OFFLINE_BEGIN || value[0] == OFFLINE_REPLACE)) {
         if (writing || !audio_stream_prepare_store()) {
             result = STREAM_CONFLICT;
         } else {
             result = offline_audio_begin(audio_protocol_read32(value + 1), audio_protocol_read32(value + 5),
-                                         value[0] == OFFLINE_REPLACE);
+                                         value[0] == OFFLINE_REPLACE, value + OFFLINE_BEGIN_BYTES, size - OFFLINE_BEGIN_BYTES);
             if (result == STREAM_OK) {
                 store_owner = source;
                 writing = true;
             }
+        }
+    } else if (size == 9 && value[0] == OFFLINE_DELETE) {
+        if (writing || !audio_stream_prepare_store()) {
+            result = STREAM_CONFLICT;
+        } else {
+            result = offline_audio_delete(audio_protocol_read32(value + 1), audio_protocol_read32(value + 5));
         }
     } else if (size == 1 && (value[0] == OFFLINE_FINISH || value[0] == OFFLINE_ABORT)) {
         if (writing && store_owner == source) {

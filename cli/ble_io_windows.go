@@ -98,6 +98,22 @@ func (l *bleLink) writeName(data []byte) error {
 	return writeBLE(l.name, gatt.GattWriteOptionWriteWithResponse, data)
 }
 
+func (l *bleLink) restart() error {
+	if l.restartControl == nil {
+		return errRestartUnsupported
+	}
+	return writeBLE(l.restartControl, gatt.GattWriteOptionWriteWithResponse, []byte{1})
+}
+
+func (l *bleLink) streamRequest() (byte, bool, error) {
+	if l.streamButton == nil {
+		return 0, false, nil
+	}
+	var value [1]byte
+	n, err := readBLE(l.streamButton, value[:])
+	return value[0], n == 1, err
+}
+
 func (l *bleLink) storeStatus(buf []byte) (int, error) {
 	if l.store == nil {
 		return 0, nil
@@ -107,6 +123,16 @@ func (l *bleLink) storeStatus(buf []byte) (int, error) {
 
 func (l *bleLink) storeCommand(data []byte) error {
 	return writeBLE(l.store, gatt.GattWriteOptionWriteWithResponse, data)
+}
+
+func (l *bleLink) storeSegments(sector uint16, buf []byte) (int, error) {
+	if l.segments == nil {
+		return 0, nil
+	}
+	if err := writeBLE(l.segments, gatt.GattWriteOptionWriteWithResponse, []byte{byte(sector), byte(sector >> 8)}); err != nil {
+		return 0, err
+	}
+	return readBLE(l.segments, buf)
 }
 
 func (l *bleLink) command(data []byte) error {

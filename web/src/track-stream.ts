@@ -1,8 +1,10 @@
 import type { AudioConnection, AudioStatus } from "./api";
 import { messages } from "./i18n";
+import { streamOpus, streamOpusFirmwareVersion, supportsStreamOpus } from "./offline-opus";
 import { decodeFile, waveformLevels } from "./pcm";
-import { localizedMessage } from "./ui-error";
+import { LocalizedError, localizedMessage } from "./ui-error";
 import { continuePreloading, play, prepare, stopDevice } from "./upload";
+import type { UploadAudio } from "./upload";
 
 export type TrackProgress = {
   readonly played: number;
@@ -23,7 +25,8 @@ type Participant = {
   readonly abort: AbortController;
   stage: "loading" | "ready" | "launching" | "streaming" | "done" | "failed" | "offline";
   startAt: number;
-  sourceOffset: number;
+  totalBytes: number;
+  seconds: (bytes: number) => number;
   status: AudioStatus | undefined;
   wake: (() => void) | undefined;
 };
@@ -35,9 +38,11 @@ type TrackEvents = {
   readonly failed: () => void;
 };
 
-export function createTrackStream(file: File, autoplay: boolean, events: TrackEvents) {
+export function createTrackStream(file: File, autoplay: boolean, compress: boolean, events: TrackEvents) {
   const participants = new Map<string, Participant>();
   const audioByFormat = new Map<string, Promise<ArrayBuffer>>();
+  const encoded = new Map<string, ReturnType<typeof streamOpus>>();
+  const encoding = new AbortController();
   let waveform: Uint8Array | undefined;
   let duration = 0;
   let progress: TrackProgress | undefined;
@@ -62,7 +67,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
     if (connected.length && duration) {
       const position = (unit: Participant, count: number | undefined) =>
         unit.stage === "done" ? duration :
-          Math.min(duration, unit.startAt + (count ?? 0) / (2 * unit.link.sampleRate * unit.link.channels));
+          Math.min(duration, unit.startAt + unit.seconds(count ?? 0));
       progress = {
         total: duration,
         played: Math.min(...connected.map(unit => position(unit, unit.status?.played))),
@@ -94,7 +99,10 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
       refresh();
     };
     try {
-      const rate = link.sampleRate;
+      if (compress && !supportsStreamOpus(link.firmwareVersion)) {
+        throw new LocalizedError(messages.deviceDownload.compressionFirmware(streamOpusFirmwareVersion));
+      }
+      const rate = compress ? 48000 : link.sampleRate;
       const channels = link.channels;
       const frameBytes = channels * 2;
       const bytesPerSecond = rate * frameBytes;
@@ -112,25 +120,41 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
       }
       const retained = await stopDevice(link, signal);
       signal.throwIfAborted();
-      if (previous?.link.sampleRate === rate && previous.link.channels === channels && previous.status?.session === retained.session &&
-          retained.total === pcm.byteLength - previous.sourceOffset) {
-        unit.startAt = Math.max(unit.startAt, previous.startAt + retained.played / bytesPerSecond);
+      if (previous?.status?.session === retained.session && retained.total === previous.totalBytes) {
+        unit.startAt = Math.max(unit.startAt, previous.startAt + previous.seconds(retained.played));
       }
       const offset = Math.min(pcm.byteLength, Math.floor(unit.startAt * rate) * frameBytes);
       unit.startAt = offset / bytesPerSecond;
-      unit.sourceOffset = offset;
       if (offset === pcm.byteLength) {
         unit.stage = "done";
         refresh();
         return;
       }
+      let source: UploadAudio = pcm;
+      let sourceOffset = offset;
+      if (compress) {
+        const input = new Int16Array(pcm, offset);
+        let job = offset === 0 ? encoded.get(key) : undefined;
+        if (!job) {
+          job = streamOpus(input, channels, offset === 0 ? encoding.signal : signal);
+          if (offset === 0) encoded.set(key, job);
+        }
+        const opus = await job;
+        signal.throwIfAborted();
+        source = opus;
+        sourceOffset = 0;
+        unit.seconds = opus.seconds;
+      } else {
+        unit.seconds = bytes => bytes / bytesPerSecond;
+      }
+      unit.totalBytes = source.byteLength - sourceOffset;
       const prefill = link.supportsChannels ? 1 : link.supportsSampleRate ? 2 : 3;
-      let transfer = await prepare(link, pcm, prefill, signal, update, offset);
+      let transfer = await prepare(link, source, prefill, signal, update, sourceOffset);
       signal.throwIfAborted();
       unit.stage = "ready";
       refresh();
       if (!wantsLaunch()) {
-        transfer = await continuePreloading(link, pcm, transfer, signal, update, () => !wantsLaunch());
+        transfer = await continuePreloading(link, source, transfer, signal, update, () => !wantsLaunch());
       }
       signal.throwIfAborted();
       unit.stage = "launching";
@@ -142,7 +166,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
       }
       signal.throwIfAborted();
       unit.stage = "streaming";
-      const stream = play(link, pcm, transfer, signal, update);
+      const stream = play(link, source, transfer, signal, update);
       refresh();
       await stream;
       signal.throwIfAborted();
@@ -172,7 +196,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
         const previous = participants.get(id);
         if (!link || (previous?.link === link && previous.stage !== "offline")) continue;
         const unit: Participant = {
-          id, link, stage: "loading", startAt: position, sourceOffset: 0, status: undefined,
+          id, link, stage: "loading", startAt: position, totalBytes: 0, seconds: () => 0, status: undefined,
           abort: new AbortController(), wake: undefined,
         };
         participants.set(id, unit);
@@ -210,6 +234,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
     },
     close() {
       closed = true;
+      encoding.abort();
       participants.forEach(cancel);
     },
   };

@@ -101,6 +101,16 @@ bool offline_opus_init(void *workspace, size_t size)
 }
 
 bool offline_opus_supported(void) { return decoder != NULL; }
+
+size_t offline_opus_stream_reserve(void)
+{
+#ifdef MICBRIDGE_RP2040
+    return (sizeof(*pcm) + (size_t)opus_decoder_get_size(2) + 3u) & ~(size_t)3u;
+#else
+    return 0;
+#endif
+}
+
 bool offline_opus_ready(void) { return !atomic_load_explicit(&pending, memory_order_acquire); }
 
 void offline_opus_decode(const uint8_t *packet, uint32_t format, unsigned slot, bool reset)

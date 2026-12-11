@@ -12,7 +12,9 @@ import type { FirmwareVersions } from "./firmware-version";
 import { messages } from "./i18n";
 import { player } from "./player";
 
-function DeviceStatus({ device, versions }: { device: Device; versions: FirmwareVersions | undefined }) {
+function DeviceStatus({ device, versions, showFormat = true }: {
+  device: Device; versions: FirmwareVersions | undefined; showFormat?: boolean;
+}) {
   if (device.state === "restarting") return messages.deviceRestart.restarting;
   if (device.state === "connecting") return messages.reconnecting;
   if (device.state === "offline") return messages.deviceOffline;
@@ -20,10 +22,12 @@ function DeviceStatus({ device, versions }: { device: Device; versions: Firmware
   const version = device.firmwareVersion;
   const needsUpgrade = latest && (!version || version.localeCompare(latest, "en", { numeric: true }) < 0);
   const upgradeLabel = needsUpgrade ? messages.firmwareUpgrade(latest) : undefined;
+  const format = showFormat && device.sampleRate !== undefined
+    ? messages.deviceAudioFormat(device.sampleRate, device.channels ?? 1) : undefined;
   return (
     <>
-      {device.sampleRate !== undefined && <span>{messages.deviceAudioFormat(device.sampleRate, device.channels ?? 1)}</span>}
-      <span className="shrink-0">· {version ? `v${version}` : messages.firmwareVersionUnknown}</span>
+      {format && <span>{format}</span>}
+      <span className="shrink-0">{format && "· "}{version ? `v${version}` : messages.firmwareVersionUnknown}</span>
       {upgradeLabel && (
         <span className="device-upgrade" role="img" aria-label={upgradeLabel} title={upgradeLabel}>
           <IconCircleArrowUp size={14} aria-hidden="true" />
@@ -116,7 +120,7 @@ export function DeviceControls({ state, versions }: { state: PlayerState; versio
           {single ? (
             <span className="device-identity">
               <span>{single.name}</span>
-              <span className="device-status"><DeviceStatus device={single} versions={versions} /></span>
+              <span className="device-status"><DeviceStatus device={single} versions={versions} showFormat={state.mode !== "offline"} /></span>
             </span>
           ) : state.devices.length ? (
             <>

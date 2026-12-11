@@ -140,26 +140,61 @@ a Bluetooth UUID on macOS or a Bluetooth address on Windows.
 also connect directly with `micbridge connect <bt|usb> <device-id>`.
 Allow your terminal to use Bluetooth in macOS privacy settings if prompted.
 
-The CLI holds one connection in a background process until you run
-`micbridge disconnect`. Use `micbridge -s <device-id> status` to require a
-specific active device. With USB, release the device in the browser first so
-the CLI can claim the data interface.
+Run `connect` for each board to keep multiple connections. `stream`, `status`,
+`watch`, `pause`, `resume`, `stop`, `reconnect`, and `disconnect` apply to all
+connected boards by default. Use `-s <device-id>` to select one. Commands that
+edit a device or its offline files require a device selection when multiple
+boards are connected. Release the device in the browser before connecting it
+by USB in the CLI.
 
-`micbridge rename <suffix>` saves the device name suffix. Restart the board to
-update the device names seen by the operating system.
-`micbridge sample-rate <16000|24000|32000|48000>` sets the microphone rate for
-the current connection type. `micbridge channels <1|2>` sets mono or stereo.
-Run `micbridge status` to check both.
+Use `micbridge configure --name desk --sample-rate 24000 --channels 1 --restart`
+to save settings and restart in one step. The individual `rename`,
+`sample-rate`, `channels`, and `restart` commands are also available. The
+firmware saves USB and Bluetooth formats separately. `status` shows the installed
+firmware version and reports when an update is available.
 
-`stream` (alias `push`) accepts PCM16 WAV matching the device's sample rate and channel count.
-Streaming starts after preloading and runs until the device finishes. Use
-`--preload 3` to set the preload duration (3–30 seconds, capped by device buffer capacity).
-Run `pause`, `resume`, `stop`, or `status` from another shell during a stream.
+`micbridge stream a.mp3 b.wav` streams files in order. Add `--loop` to repeat
+them. Use `playlist add`, `playlist list`, `playlist move`, `playlist remove`,
+and `playlist clear` to manage a saved queue. Start it with `playlist play`, or
+run `playlist preload` and then `resume` from another terminal. Playback starts
+after one second has loaded, or when the complete track is shorter. `watch` shows
+loading, playback, storage transfer, and connection status. Use
+`settings loop on`, `settings auto-reconnect on`, or `settings notifications off`
+to save preferences. Stream notifications appear in the terminal.
 
-After connecting, use `micbridge download --sample-rate 48000 --channels 2 a.wav b.wav`
-to store PCM16 WAV files for offline playback. The WAV format must match the two
-flags. Files are written in order and the last file is shortened if space runs out.
-Use `--append` to keep existing audio (the default) or `--overwrite` to replace it.
+Enable **Compress** in the web streaming settings, or use
+`micbridge stream --compress a.mp3` in the CLI, to send Opus and decode it on
+the device. Compressed streaming requires v0.3.1 or later and preserves the
+selected USB microphone format.
+
+`micbridge download --compress --store-filenames a.mp3 b.wav` stores Opus-audio
+at 32 kbps mono or 64 kbps stereo. Downloads use the device microphone format
+by default. Choose a separate offline format with `--sample-rate` and
+`--channels`. Matching PCM16 WAV files work directly. Other formats, sample-rate
+or channel conversion, and Opus encoding require [FFmpeg with libopus](https://ffmpeg.org/ffmpeg-codecs.html#libopus)
+on PATH.
+
+`offline list` shows the stored files in playback order. Use `offline delete 1 3`
+to remove them by current number. Use `download --delete 1,3 new.wav` to delete
+and add files in one operation, or `--overwrite` to start from empty storage.
+Downloads append by default, and the last file is shortened if space runs out.
+Add `--plan` to preview space usage without writing. For different settings per
+file, use `--manifest tracks.json` with a JSON array such as:
+
+```json
+[
+  {"path": "voice.mp3", "sampleRate": 16000, "channels": 1, "compress": true, "storeName": true},
+  {"path": "music.wav", "sampleRate": 48000, "channels": 2}
+]
+```
+
+Flash the browser's firmware with `micbridge flash esp32s3 --port /dev/cu.usbmodem...`
+or `micbridge flash pico` with the Pico in BOOTSEL mode. Add `--source web/dist`
+to use a local Docker build. `--erase-flash` also removes the board's offline
+audio and settings. Install [esptool v5](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html)
+for ESP32-S3 flashing or [picotool](https://github.com/raspberrypi/picotool) for
+Pico flashing. `micbridge version` reports the version shared by the CLI and
+firmware built from this checkout.
 
 ## Build with Docker
 

@@ -6,7 +6,8 @@ import { messages } from "./i18n";
 import { notifyStreamDisconnected } from "./notifications";
 import type { AudioFormat } from "./pcm";
 import { readAudioDuration } from "./pcm";
-import { compressionFirmwareVersion, downloadAudio, readStorageSegments } from "./offline-transfer";
+import { compressionFirmwareVersion, deleteFirmwareVersion, downloadAudio, fileNameFirmwareVersion, readStorageSegments } from "./offline-transfer";
+import type { DownloadFile } from "./offline-transfer";
 import { readPlaylist, writePlaylist } from "./playlist-storage";
 import type { SavedTrack } from "./playlist-storage";
 import { readPreferences, savePreferences } from "./preferences";
@@ -146,7 +147,7 @@ function clearTrack(phase: "idle" | "done"): void {
 
 function loadTrack(track: Track, autoplay: boolean): void {
   active?.close();
-  const run = createTrackStream(track.file, autoplay, {
+  const run = createTrackStream(track.file, autoplay, state.compress, {
     update(snapshot) {
       const duration = snapshot.progress?.total;
       if (duration && state.tracks.find(item => item.id === track.id)?.duration !== duration) {
@@ -252,13 +253,14 @@ export const player = {
     const storage = link?.offline;
     if (!storage) throw new LocalizedError(messages.deviceDownload.unavailable);
     const status = await storage.read();
-    const version = link.firmwareVersion;
-    const details = await readStorageSegments(storage, status.used,
-      !!version && version.localeCompare(compressionFirmwareVersion, "en", { numeric: true }) >= 0);
-    return { ...status, ...details };
+    const version = link.firmwareVersion ?? "";
+    const metadata = version.localeCompare(deleteFirmwareVersion, "en", { numeric: true }) >= 0 ? "formats" :
+      version.localeCompare(fileNameFirmwareVersion, "en", { numeric: true }) >= 0 ? "names" :
+      version.localeCompare(compressionFirmwareVersion, "en", { numeric: true }) >= 0 ? "durations" : "sizes";
+    return { ...status, ...await readStorageSegments(storage, status.used, metadata) };
   },
-  async downloadToDevice(id: string, files: readonly File[], format: AudioFormat,
-    update: Parameters<typeof downloadAudio>[3], overwrite: boolean, compressed: boolean): Promise<void> {
+  async syncDeviceAudio(id: string, files: readonly DownloadFile[], update: Parameters<typeof downloadAudio>[2],
+    deletions?: { offsets: readonly number[]; revision: number; onDeleted: (offset: number) => void }): Promise<void> {
     if (state.controlling || active?.started()) throw new LocalizedError(messages.deviceDownload.busy);
     const link = devices.connection(id);
     if (!link?.offline) throw new LocalizedError(messages.deviceDownload.unavailable);
@@ -266,7 +268,16 @@ export const player = {
     clearTrack("idle");
     try {
       await stopDevice(link);
-      await downloadAudio(link.offline, files, format, update, overwrite, compressed);
+      if (deletions) {
+        let revision = deletions.revision;
+        for (const offset of [...deletions.offsets].sort((a, b) => b - a)) {
+          if ((await link.offline.delete(offset, revision++)).result !== 0) {
+            throw new LocalizedError(messages.deviceDownload.deleteFailed);
+          }
+          deletions.onDeleted(offset);
+        }
+      }
+      if (files.length) await downloadAudio(link.offline, files, update);
     } finally {
       publish({ controlling: false });
       preloadFirst();
@@ -288,6 +299,13 @@ export const player = {
   setLoop(loop: boolean) {
     publish({ loop });
     savePreferences(state);
+  },
+  canChangeCompression: () => !state.controlling && !active?.started(),
+  async setCompression(compress: boolean) {
+    if (compress === state.compress || state.controlling || active?.started()) return;
+    publish({ compress });
+    savePreferences(state);
+    if (!active || await stop()) preloadFirst();
   },
   setAutoReconnect(autoReconnect: boolean) {
     publish({ autoReconnect });

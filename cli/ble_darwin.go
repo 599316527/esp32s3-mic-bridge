@@ -26,13 +26,15 @@ type bleLink struct {
 	control, audio                    cbgo.Characteristic
 	state, firmware                   cbgo.Characteristic
 	name, audioProfile, audioChannels cbgo.Characteristic
-	store                             cbgo.Characteristic
+	store, segments                   cbgo.Characteristic
+	restartControl, streamButton      cbgo.Characteristic
 	ack                               cbgo.Characteristic
 	acks                              bleAckQueue
 	ackSubscribed                     bool
 	hasFirmwareVersion                bool
 	hasName, hasProfile, hasChannels  bool
-	hasStore                          bool
+	hasStore, hasSegments             bool
+	hasRestart, hasStreamButton       bool
 }
 
 func connectBLE(ctx context.Context, id string) (*bleLink, error) {
@@ -107,6 +109,12 @@ func (l *bleLink) discover() error {
 				l.audioChannels, l.hasChannels = characteristic, true
 			case bleStoreUUID:
 				l.store, l.hasStore = characteristic, true
+			case bleStoreSegmentsUUID:
+				l.segments, l.hasSegments = characteristic, true
+			case bleRestartUUID:
+				l.restartControl, l.hasRestart = characteristic, true
+			case bleStreamRequestUUID:
+				l.streamButton, l.hasStreamButton = characteristic, true
 			case bleAckUUID:
 				l.ack, haveAck = characteristic, true
 			}
@@ -193,6 +201,22 @@ func (l *bleLink) readName(buf []byte) (int, error) {
 
 func (l *bleLink) writeName(data []byte) error { return l.writeWithResponse(data, l.name) }
 
+func (l *bleLink) restart() error {
+	if !l.hasRestart {
+		return errRestartUnsupported
+	}
+	return l.writeWithResponse([]byte{1}, l.restartControl)
+}
+
+func (l *bleLink) streamRequest() (byte, bool, error) {
+	if !l.hasStreamButton {
+		return 0, false, nil
+	}
+	var value [1]byte
+	n, err := l.read(value[:], l.streamButton)
+	return value[0], n == 1, err
+}
+
 func (l *bleLink) storeStatus(buf []byte) (int, error) {
 	if !l.hasStore {
 		return 0, nil
@@ -202,6 +226,16 @@ func (l *bleLink) storeStatus(buf []byte) (int, error) {
 
 func (l *bleLink) storeCommand(data []byte) error {
 	return l.writeWithResponse(data, l.store)
+}
+
+func (l *bleLink) storeSegments(sector uint16, buf []byte) (int, error) {
+	if !l.hasSegments {
+		return 0, nil
+	}
+	if err := l.writeWithResponse([]byte{byte(sector), byte(sector >> 8)}, l.segments); err != nil {
+		return 0, err
+	}
+	return l.read(buf, l.segments)
 }
 
 func (l *bleLink) writeWithResponse(data []byte, c cbgo.Characteristic) error {

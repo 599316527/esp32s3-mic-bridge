@@ -1,22 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"time"
 )
 
-func (d *daemon) stream(ctx context.Context, path string, seconds uint32) (audioStatus, error) {
-	if seconds < 3 || seconds > 30 {
-		return audioStatus{}, errors.New("preload must be between 3 and 30 seconds")
+func (d *daemon) stream(ctx context.Context, path string, seconds uint32, waitForPlay, compress bool) (audioStatus, error) {
+	if seconds < 1 || seconds > 30 {
+		return audioStatus{}, errors.New("preload must be between 1 and 30 seconds")
 	}
-	file, err := openAudio(path)
-	if err != nil {
-		return audioStatus{}, fmt.Errorf("open WAV: %w", err)
-	}
-	defer file.Close()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.mu.Lock()
@@ -32,39 +30,149 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32) (audio
 		d.mu.Unlock()
 		return audioStatus{}, errDownloading
 	}
-	d.streamActive, d.stop = true, cancel
+	if compress && !firmwareAtLeast(d.firmware, 0, 3, 1) {
+		d.mu.Unlock()
+		return audioStatus{}, errors.New("compressed streaming requires firmware 0.3.1 or later")
+	}
+	d.streamActive, d.stop, d.holdPlayback = true, cancel, waitForPlay
 	rate, channels := d.sampleRate, d.channels
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		d.streamActive, d.playRequested, d.stop = false, false, nil
+		d.holdPlayback = false
+		d.streamProgress, d.resumePaused = nil, false
 		d.mu.Unlock()
 	}()
-	total, err := seekPCM(file, rate, channels)
-	if err != nil {
-		return audioStatus{}, err
+	var packed []byte
+	var file pcmInput
+	var totalPCM uint32
+	frameBytes := uint32(channels) * 2
+	var err error
+	if compress {
+		packets := math.MaxInt32 / (uint32(rate) * frameBytes / 50)
+		var truncated bool
+		packed, truncated, err = prepareOpus(runCtx, path, channels, 8+packets*80*uint32(channels))
+		if err == nil {
+			if truncated {
+				err = errors.New("audio exceeds the device's playback length limit")
+			} else {
+				frames := binary.LittleEndian.Uint32(packed[4:])
+				totalPCM = uint32((uint64(frames)*uint64(rate)+47999)/48000) * frameBytes
+			}
+		}
+	} else {
+		file, err = preparePCM(runCtx, path, uint32(rate), channels, math.MaxInt32)
+		if err == nil {
+			defer file.Close()
+			totalPCM = file.bytes
+		}
 	}
-	started, err := d.beginStream(runCtx, total, seconds)
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
 			return audioStatus{State: idle, SampleRate: rate, Channels: channels}, nil
 		}
 		return audioStatus{}, err
 	}
-	result, err := d.feedStream(runCtx, file, started)
-	if err != nil {
-		cleanup, stopErr := d.stopStream(started.Session)
-		if ctx.Err() == nil && runCtx.Err() != nil && stopErr == nil {
-			cleanup.SampleRate, cleanup.Channels = rate, channels
-			return cleanup, nil
+	var offset uint32
+	for {
+		var input io.Reader = file
+		wireTotal := totalPCM - offset
+		base := offset
+		position := func(wire uint32) uint32 { return min(totalPCM, wire+base) }
+		if compress {
+			input, wireTotal, position = opusStreamInput(packed, rate, channels, base, totalPCM)
+		} else {
+			if _, err := file.Seek(file.start+int64(offset), io.SeekStart); err != nil {
+				return audioStatus{}, err
+			}
 		}
-		return result, errors.Join(err, stopErr)
+		progress := func(s audioStatus) audioStatus {
+			s.Played, s.Received, s.Total = position(s.Played), position(s.Received), totalPCM
+			return s
+		}
+		started, err := d.beginStream(runCtx, wireTotal, seconds, compress)
+		result := started
+		if err == nil {
+			d.mu.Lock()
+			d.streamProgress = progress
+			d.mu.Unlock()
+			result, err = d.feedStream(runCtx, input, started)
+		}
+		result.SampleRate, result.Channels = rate, channels
+		result = progress(result)
+		if err == nil {
+			return result, nil
+		}
+		if ctx.Err() == nil && runCtx.Err() != nil {
+			if started.Session != 0 {
+				if _, err := d.stopStream(started.Session); err != nil && !errors.Is(err, errNoConnection) {
+					return result, err
+				}
+			}
+			return audioStatus{State: idle, SampleRate: rate, Channels: channels}, nil
+		}
+		d.mu.Lock()
+		_, linkErr := readStatus(d.link, d.Transport)
+		if linkErr != nil {
+			d.closeLink()
+			d.event = "Connection lost during streaming"
+			d.resumePaused = result.State == paused
+			d.playRequested = false
+		}
+		d.mu.Unlock()
+		if ctx.Err() != nil || linkErr == nil {
+			if started.Session != 0 {
+				_, stopErr := d.stopStream(started.Session)
+				err = errors.Join(err, stopErr)
+			}
+			return result, err
+		}
+		offset = result.Played - result.Played%frameBytes
+		if offset == totalPCM {
+			result.State = done
+			return result, nil
+		}
+		if retryErr := d.reconnectStream(runCtx, rate, channels); retryErr != nil {
+			if ctx.Err() == nil && runCtx.Err() != nil {
+				return audioStatus{State: idle, SampleRate: rate, Channels: channels}, nil
+			}
+			return result, errors.Join(err, retryErr)
+		}
+		d.mu.Lock()
+		d.event = "Reconnected. Resuming the audio stream"
+		d.mu.Unlock()
 	}
-	result.SampleRate, result.Channels = rate, channels
-	return result, nil
 }
 
-func (d *daemon) beginStream(ctx context.Context, total, seconds uint32) (audioStatus, error) {
+func opusStreamInput(packed []byte, rate uint16, channels uint8, offset, total uint32) (io.Reader, uint32, func(uint32) uint32) {
+	packet, frame := uint32(channels)*80, uint32(channels)*2
+	le := binary.LittleEndian
+	frames, initialSkip := le.Uint32(packed[4:]), le.Uint32(packed)
+	start := uint32(uint64(offset/frame) * 48000 / uint64(rate))
+	position := start + initialSkip
+	priming := position % 960
+	data := packed[8+position/960*packet:]
+	var header [8]byte
+	le.PutUint32(header[:], priming)
+	le.PutUint32(header[4:], frames-start)
+	size := uint32(len(data)) + 8
+	return io.MultiReader(bytes.NewReader(header[:]), bytes.NewReader(data)), size, func(wire uint32) uint32 {
+		if wire >= size {
+			return total
+		}
+		if wire <= 8 {
+			return offset
+		}
+		frames := (wire - 8) / packet * 960
+		if frames <= priming {
+			return offset
+		}
+		return min(total, offset+uint32(uint64(frames-priming)*uint64(rate)/48000)*frame)
+	}
+}
+
+func (d *daemon) beginStream(ctx context.Context, total, seconds uint32, compress bool) (audioStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	for {
@@ -87,7 +195,9 @@ func (d *daemon) beginStream(ctx context.Context, total, seconds uint32) (audioS
 				return audioStatus{}, err
 			}
 			op := byte(cmdBegin)
-			if d.channels == 2 {
+			if compress {
+				op = cmdBeginOpus
+			} else if d.channels == 2 {
 				op = cmdBeginStereo
 			}
 			s, err := sendCommand(d.link, d.Transport, op, total)
@@ -104,6 +214,9 @@ func (d *daemon) beginStream(ctx context.Context, total, seconds uint32) (audioS
 func (d *daemon) stopStream(session uint32) (audioStatus, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.link == nil {
+		return audioStatus{}, errNoConnection
+	}
 	s, err := readStatus(d.link, d.Transport)
 	if err != nil || s.Session != session || !s.State.active() {
 		return s, err
@@ -121,13 +234,15 @@ func (d *daemon) feedStream(ctx context.Context, input io.Reader, initial audioS
 	var offset uint32
 	var started bool
 	var ackDeadline time.Time
+	last := initial
 	for {
 		if err := ctx.Err(); err != nil {
-			return audioStatus{}, err
+			return last, err
 		}
 		d.mu.Lock()
 		s, err := readStatus(d.link, d.Transport)
 		if err == nil {
+			last = s
 			switch {
 			case s.Session != initial.Session:
 				err = errors.New("device audio session changed")
@@ -140,13 +255,13 @@ func (d *daemon) feedStream(ctx context.Context, input io.Reader, initial audioS
 				if time.Now().After(ackDeadline) {
 					err = fmt.Errorf("device acknowledged %d of %d bytes", s.Received, offset)
 				}
-			case !started && offset >= preload:
-				_, err = sendCommand(d.link, d.Transport, cmdPlay, s.Session)
+			case !started && offset >= preload && !d.holdPlayback:
+				_, err = d.playStream(s.Session)
 				started = err == nil
 				d.playRequested = started
 			default:
 				limit := initial.Total
-				if !started {
+				if !started && !d.holdPlayback {
 					limit = preload
 				}
 				count := min(limit-offset, s.Capacity-s.Buffered, uint32(payload))
@@ -158,12 +273,21 @@ func (d *daemon) feedStream(ctx context.Context, input io.Reader, initial audioS
 		}
 		d.mu.Unlock()
 		if err != nil {
-			return s, err
+			return last, err
 		}
 		if err := wait(ctx, 10*time.Millisecond); err != nil {
 			return s, err
 		}
 	}
+}
+
+func (d *daemon) playStream(session uint32) (audioStatus, error) {
+	state, err := sendCommand(d.link, d.Transport, cmdPlay, session)
+	if err == nil && d.resumePaused {
+		state, err = sendCommand(d.link, d.Transport, cmdPause, session)
+		d.resumePaused = false
+	}
+	return state, err
 }
 
 func (d *daemon) writeBurst(ctx context.Context, input io.Reader, session, offset, count uint32, scratch []byte) (uint32, error) {

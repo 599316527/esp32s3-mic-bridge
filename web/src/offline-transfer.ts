@@ -6,9 +6,17 @@ import { LocalizedError } from "./ui-error";
 
 const sectorBytes = 4096;
 const headerBytes = 256;
-export const overwriteFirmwareVersion = "0.2.13";
+const maxNameBytes = 64;
+const nameEncoder = new TextEncoder();
+const nameDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 export const compressionFirmwareVersion = "0.2.14";
+export const fileNameFirmwareVersion = "0.2.15";
+export const deleteFirmwareVersion = "0.2.16";
 export const offlineOpusFlag = 0x80000000;
+
+export type StorageSegment = {
+  offset: number; bytes: number; duration?: number; name?: string; format?: AudioFormat; compressed?: boolean;
+};
 
 export type StorageStatus = {
   readonly capacity: number;
@@ -21,29 +29,79 @@ export type StorageStatus = {
 export type OfflineDevice = {
   read: () => Promise<StorageStatus>;
   readSegments: (sector: number) => Promise<DataView | undefined>;
-  command: (opcode: 1 | 2 | 3 | 5, format?: AudioFormat, bytes?: number, compressed?: boolean) => Promise<StorageStatus>;
+  command: (opcode: 1 | 2 | 3 | 5, format?: AudioFormat, bytes?: number, compressed?: boolean,
+    name?: Uint8Array) => Promise<StorageStatus>;
+  delete: (offset: number, revision: number) => Promise<StorageStatus>;
   append: (data: Uint8Array<ArrayBuffer>, bytes: number, update: (bytes: number) => void) => Promise<void>;
 };
 
-export async function readStorageSegments(device: OfflineDevice, used: number, durations = false) {
-  const segments: number[] = [];
-  const stride = durations ? 8 : 4;
+export function encodeStorageName(name: string): Uint8Array {
+  const encoded = nameEncoder.encode(name);
+  if (encoded.byteLength <= maxNameBytes) return encoded;
+  const dot = name.lastIndexOf(".");
+  let suffix = dot > 0 ? `…${name.slice(dot)}` : "…";
+  let budget = maxNameBytes - nameEncoder.encode(suffix).byteLength;
+  if (budget < 0) {
+    suffix = "…";
+    budget = maxNameBytes - nameEncoder.encode(suffix).byteLength;
+  }
+  let prefix = "";
+  for (const character of name) {
+    budget -= nameEncoder.encode(character).byteLength;
+    if (budget < 0) break;
+    prefix += character;
+  }
+  return nameEncoder.encode(prefix + suffix);
+}
+
+export async function readStorageSegments(device: OfflineDevice, used: number,
+  metadata: "sizes" | "durations" | "names" | "formats") {
+  const segments: StorageSegment[] = [];
+  const withFormat = metadata === "formats";
+  const withNames = metadata === "names" || withFormat;
+  const withDuration = metadata !== "sizes";
+  const flags = withFormat ? 0xc000 : withNames ? 0x4000 : withDuration ? 0x8000 : 0;
+  const fixedBytes = withFormat ? 13 : withNames ? 9 : withDuration ? 8 : 4;
+  const pageHeader = withFormat ? 4 : 0;
   let offset = 0;
-  let duration = 0;
+  let revision: number | undefined;
   while (offset < used) {
-    const sector = offset / sectorBytes;
-    const page = await device.readSegments(durations ? sector | 0x8000 : sector);
-    if (!page && offset === 0) return { segments: [used], duration: undefined };
-    if (!page?.byteLength || page.byteLength % stride) throw new LocalizedError(messages.deviceDownload.spaceFailed);
-    for (let index = 0; index < page.byteLength; index += stride) {
-      const size = page.getUint32(index, true);
-      if (!size || size % sectorBytes || size > used - offset) throw new LocalizedError(messages.deviceDownload.spaceFailed);
-      segments.push(size);
-      if (durations) duration += page.getUint32(index + 4, true) / 1000;
-      offset += size;
+    const page = await device.readSegments(offset / sectorBytes | flags);
+    if (!page && offset === 0 && !withFormat) return { segments: [{ bytes: used, offset: 0 }], revision };
+    if (!page || page.byteLength < pageHeader + fixedBytes) throw new LocalizedError(messages.deviceDownload.spaceFailed);
+    if (withFormat) {
+      const current = page.getUint32(0, true);
+      if (revision !== undefined && revision !== current) throw new LocalizedError(messages.deviceDownload.spaceFailed);
+      revision = current;
+    }
+    for (let index = pageHeader; index < page.byteLength;) {
+      if (page.byteLength - index < fixedBytes) throw new LocalizedError(messages.deviceDownload.spaceFailed);
+      const bytes = page.getUint32(index, true);
+      if (!bytes || bytes % sectorBytes || bytes > used - offset) throw new LocalizedError(messages.deviceDownload.spaceFailed);
+      const segment: StorageSegment = { bytes, offset };
+      if (withDuration) segment.duration = page.getUint32(index + 4, true) / 1000;
+      if (withFormat) {
+        const format = page.getUint32(index + 8, true);
+        const channels = (format & ~offlineOpusFlag) >>> 16;
+        const sampleRate = format & 0xffff;
+        if ((channels !== 1 && channels !== 2) || !sampleRate) throw new LocalizedError(messages.deviceDownload.spaceFailed);
+        segment.format = { sampleRate, channels };
+        segment.compressed = !!(format & offlineOpusFlag);
+      }
+      const length = withNames ? page.getUint8(index + fixedBytes - 1) : 0;
+      index += fixedBytes;
+      if (length > maxNameBytes || length > page.byteLength - index) {
+        throw new LocalizedError(messages.deviceDownload.spaceFailed);
+      }
+      if (length) {
+        segment.name = nameDecoder.decode(new Uint8Array(page.buffer, page.byteOffset + index, length));
+      }
+      index += length;
+      segments.push(segment);
+      offset += bytes;
     }
   }
-  return { segments, duration: durations ? duration : undefined };
+  return { segments, revision };
 }
 
 export function decodeStorage(value: DataView | undefined): StorageStatus {
@@ -68,15 +126,14 @@ export function fitAudio(bytes: number, available: number, format: AudioFormat, 
   return { payload, allocated: payload ? Math.ceil((payload + headerBytes) / sectorBytes) * sectorBytes : 0 };
 }
 
-export async function downloadAudio(device: OfflineDevice, files: readonly File[], format: AudioFormat,
-  update: (state: StorageStatus, writing: number, completed: number, duration: number) => void, overwrite = false,
-  compressed = false): Promise<void> {
+export type DownloadFile = { file: File; format: AudioFormat; compressed: boolean; storeNames: boolean };
+
+export async function downloadAudio(device: OfflineDevice, files: readonly DownloadFile[],
+  update: (writing: number, segment?: StorageSegment) => void): Promise<void> {
   let status = await device.read();
   let completed = 0;
-  let duration = 0;
-  for (const file of files) {
-    const replace = overwrite && completed === 0;
-    const used = replace ? 0 : status.used;
+  for (const { file, format, compressed, storeNames } of files) {
+    const used = status.used;
     const available = status.capacity - used;
     const limit = fitAudio(Infinity, available, format, compressed).payload;
     if (!limit) break;
@@ -84,22 +141,25 @@ export async function downloadAudio(device: OfflineDevice, files: readonly File[
       new Uint8Array(await decodeFile(file, format, limit));
     const { payload, allocated } = fitAudio(audio.byteLength, available, format, compressed);
     if (!payload) break;
-    const started = await device.command(replace ? 5 : 1, format, payload, compressed);
+    const name = storeNames ? encodeStorageName(file.name) : undefined;
+    const started = await device.command(1, format, payload, compressed, name);
     if (started.result === 2) throw new LocalizedError(messages.deviceDownload.busy);
     if (started.result !== 0 || started.total !== payload) throw new LocalizedError(messages.deviceDownload.failed);
     try {
       if (started.used !== used) throw new LocalizedError(messages.deviceDownload.failed);
-      update(started, 0, completed, duration);
+      update(0);
       await device.append(audio, payload,
-        bytes => update(started, bytes ? Math.min(allocated, headerBytes + bytes) : 0, completed, duration));
+        bytes => update(bytes ? Math.min(allocated, headerBytes + bytes) : 0));
       const committed = await device.command(2);
       if (committed.result !== 0 || committed.used !== used + allocated || committed.total !== 0) {
         throw new LocalizedError(messages.deviceDownload.failed);
       }
       status = committed;
-      duration += compressed ? new DataView(audio.buffer, audio.byteOffset).getUint32(4, true) / 48000 :
+      const duration = compressed ? new DataView(audio.buffer, audio.byteOffset).getUint32(4, true) / 48000 :
         payload / (format.sampleRate * format.channels * 2);
-      update(status, 0, ++completed, duration);
+      ++completed;
+      update(0, { offset: used, bytes: allocated, duration, format, compressed,
+        ...(name?.length ? { name: nameDecoder.decode(name) } : {}) });
     } catch (error) {
       try { await device.command(3); } catch (abortError) { console.warn(abortError); }
       throw error;

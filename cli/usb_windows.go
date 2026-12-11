@@ -84,8 +84,12 @@ func openWinUSB(path string, rate uint16) (*usbLink, error) {
 }
 
 func (l *usbLink) control(kind, request byte, data []byte) (int, error) {
+	return l.controlValue(kind, request, 0, data)
+}
+
+func (l *usbLink) controlValue(kind, request byte, value uint16, data []byte) (int, error) {
 	// The 64-bit WinUSB ABI passes WINUSB_SETUP_PACKET in one register.
-	setup := uintptr(uint64(kind) | uint64(request)<<8 | uint64(l.number)<<32 | uint64(len(data))<<48)
+	setup := uintptr(uint64(kind) | uint64(request)<<8 | uint64(value)<<16 | uint64(l.number)<<32 | uint64(len(data))<<48)
 	var actual uint32
 	ok, _, err := winUSBControl.Call(l.interfaceHandle, setup, uintptr(unsafe.Pointer(unsafe.SliceData(data))),
 		uintptr(len(data)), uintptr(unsafe.Pointer(&actual)), 0)
@@ -114,6 +118,10 @@ func (l *usbLink) channels(buf []byte) (int, error) { return l.readOptional(0x49
 
 func (l *usbLink) storeStatus(buf []byte) (int, error) { return l.readOptional(0x4a, buf) }
 
+func (l *usbLink) storeSegments(sector uint16, buf []byte) (int, error) {
+	return l.controlValue(0xc1, 0x4b, sector, buf)
+}
+
 func (l *usbLink) storeCommand(data []byte) error {
 	n, err := l.control(0x41, 0x4a, data)
 	if err == nil && n != len(data) {
@@ -128,6 +136,25 @@ func (l *usbLink) releaseStreamLink() error {
 }
 
 func (l *usbLink) readName(buf []byte) (int, error) { return l.readOptional(0x45, buf) }
+
+func (l *usbLink) restart() error {
+	var supported [1]byte
+	n, err := l.readOptional(0x46, supported[:])
+	if err != nil {
+		return err
+	}
+	if n != 1 || supported[0] != 1 {
+		return errRestartUnsupported
+	}
+	_, err = l.control(0x41, 0x46, nil)
+	return err
+}
+
+func (l *usbLink) streamRequest() (byte, bool, error) {
+	var value [1]byte
+	n, err := l.readOptional(0x47, value[:])
+	return value[0], n == 1, err
+}
 
 func (l *usbLink) writeName(data []byte) error {
 	n, err := l.control(0x41, 0x45, data)

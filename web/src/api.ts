@@ -88,7 +88,7 @@ export type ConnectionTarget =
   | { readonly kind: "bluetooth"; readonly id: string; readonly name: string; readonly device: BluetoothDevice }
   | { readonly kind: "usb"; readonly id: string; readonly name: string; readonly device: USBDevice };
 
-export type AudioCommand = "begin" | "play" | "stop" | "pause" | "resume" | "prefill" | "sampleRate" | "format";
+export type AudioCommand = "begin" | "beginOpus" | "play" | "stop" | "pause" | "resume" | "prefill" | "sampleRate" | "format";
 
 export type AudioConnection = AudioFormat & {
   readonly supportsSampleRate: boolean;
@@ -363,14 +363,24 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
     const offline: OfflineDevice | undefined = rawStorage?.byteLength === 20 && rawStorage.getUint32(0, true) > 0 ? {
       read: () => operation(async () => decodeStorage(await link.readStore())),
       readSegments: sector => operation(() => link.readStoreSegments(sector)),
-      command: (opcode, format, bytes, compressed) => operation(async () => {
-        const command = new Uint8Array(format && bytes !== undefined ? 9 : 1);
+      command: (opcode, format, bytes, compressed, name) => operation(async () => {
+        const command = new Uint8Array(format && bytes !== undefined ? 9 + (name?.length ?? 0) : 1);
         command[0] = opcode;
         if (format && bytes !== undefined) {
           const data = new DataView(command.buffer);
           data.setUint32(1, format.channels << 16 | format.sampleRate | (compressed ? offlineOpusFlag : 0), true);
           data.setUint32(5, bytes, true);
+          if (name) command.set(name, 9);
         }
+        await link.writeStore(command);
+        return decodeStorage(await link.readStore());
+      }),
+      delete: (offset, revision) => operation(async () => {
+        const command = new Uint8Array(9);
+        const view = new DataView(command.buffer);
+        command[0] = 6;
+        view.setUint32(1, offset, true);
+        view.setUint32(5, revision, true);
         await link.writeStore(command);
         return decodeStorage(await link.readStore());
       }),
@@ -432,7 +442,7 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
         if (nextChannels !== 1 && nextChannels !== 2) throw new ProtocolError(messages.errors.commandRejected);
         const value = new DataView(new ArrayBuffer(5));
         value.setUint8(0, { begin: channels === 2 ? 9 : 1, play: 2, stop: 3, pause: 4, resume: 5,
-          prefill: 6, sampleRate: 7, format: 8 }[action]);
+          prefill: 6, sampleRate: 7, format: 8, beginOpus: 10 }[action]);
         value.setUint32(1, argument, true);
         return operation(async () => {
           await link.writeCommand(value);

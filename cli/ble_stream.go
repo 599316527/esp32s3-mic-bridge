@@ -37,7 +37,7 @@ func (d *daemon) feedBluetooth(ctx context.Context, input io.Reader, initial aud
 	payload := payloadBytes(bt, initial)
 	buffer := make([]byte, payload)
 	window := uint32(payload * frames)
-	limit := min(initial.Total, initial.Preload)
+	preload := min(initial.Total, initial.Preload)
 	var sent uint32
 	var started bool
 	var ackDeadline time.Time
@@ -55,20 +55,27 @@ func (d *daemon) feedBluetooth(ctx context.Context, input io.Reader, initial aud
 		if s.State == done || s.State == idle {
 			return s, nil
 		}
-		if !started && s.Received == limit {
+		d.mu.Lock()
+		hold := d.holdPlayback
+		d.mu.Unlock()
+		limit := initial.Total
+		if !started && !hold && s.Received >= preload {
 			d.mu.Lock()
 			if err := ctx.Err(); err != nil {
 				d.mu.Unlock()
 				return s, err
 			}
-			next, err := sendCommand(d.link, bt, cmdPlay, s.Session)
+			next, err := d.playStream(s.Session)
 			d.playRequested = err == nil
 			d.mu.Unlock()
 			if err != nil {
 				return s, err
 			}
-			started, limit, s = true, initial.Total, next
+			started, s = true, next
 			continue
+		}
+		if !started && !hold {
+			limit = preload
 		}
 		end := s.Received + min(limit-s.Received, s.Capacity-s.Buffered, window)
 		if end > sent {

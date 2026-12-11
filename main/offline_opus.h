@@ -10,6 +10,7 @@
 
 bool offline_opus_init(void *workspace, size_t size);
 bool offline_opus_supported(void);
+size_t offline_opus_stream_reserve(void);
 bool offline_opus_ready(void);
 void offline_opus_decode(const uint8_t *packet, uint32_t format, unsigned slot, bool reset);
 const uint8_t *offline_opus_samples(unsigned slot);

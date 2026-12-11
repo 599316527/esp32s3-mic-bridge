@@ -15,12 +15,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func lockDaemon() (*os.File, error) {
+func lockDaemon(selected target) (*os.File, error) {
 	dir, err := stateDir()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "control.lock")
+	path := filepath.Join(dir, daemonKey(selected)+".lock")
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -44,28 +44,35 @@ func daemonSID() (string, error) {
 	return user.User.Sid.String(), nil
 }
 
-func listenDaemon() (net.Listener, error) {
+func listenDaemon(selected target) (net.Listener, error) {
 	sid, err := daemonSID()
 	if err != nil {
 		return nil, err
 	}
-	return winio.ListenPipe(`\\.\pipe\micbridge-`+sid, &winio.PipeConfig{
+	return winio.ListenPipe(daemonPipe(sid, selected), &winio.PipeConfig{
 		SecurityDescriptor: "D:P(A;;GA;;;" + sid + ")",
 	})
 }
 
-func dialDaemon(ctx context.Context) (net.Conn, error) {
+func dialDaemon(ctx context.Context, selected target) (net.Conn, error) {
 	sid, err := daemonSID()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	conn, err := winio.DialPipeContext(ctx, `\\.\pipe\micbridge-`+sid)
+	conn, err := winio.DialPipeContext(ctx, daemonPipe(sid, selected))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errNoConnection
 	}
 	return conn, err
+}
+
+func daemonPipe(sid string, selected target) string {
+	if selected.ID == "" {
+		return `\\.\pipe\micbridge-` + sid
+	}
+	return `\\.\pipe\micbridge-` + sid + "-" + daemonKey(selected)
 }
 
 func detachDaemon(child *exec.Cmd) {

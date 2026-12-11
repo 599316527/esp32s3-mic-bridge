@@ -11,6 +11,7 @@
 #include "hardware/watchdog.h"
 #include "name_storage.h"
 #include "offline_opus.h"
+#include "stream_opus.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
@@ -154,11 +155,12 @@ stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint
         }
         return STREAM_OK;
     }
-    if (opcode == 1 || opcode == AUDIO_COMMAND_BEGIN_STEREO) {
+    if (opcode == 1 || opcode == AUDIO_COMMAND_BEGIN_STEREO || opcode == AUDIO_COMMAND_BEGIN_OPUS) {
+        const bool compressed = opcode == AUDIO_COMMAND_BEGIN_OPUS;
         const uint32_t channels = opcode == 1 ? 1 : 2;
         if (!usb_microphone_source_ready(source) ||
-            AUDIO_FORMAT_CHANNELS(configured_format) != channels) return STREAM_CONFLICT;
-        return stream_core_begin(&stream, argument, configured_format);
+            (!compressed && AUDIO_FORMAT_CHANNELS(configured_format) != channels)) return STREAM_CONFLICT;
+        return stream_audio_begin(&stream, argument, configured_format, compressed);
     }
     if (argument != stream.session) return STREAM_CONFLICT;
     switch (opcode) {
@@ -198,7 +200,7 @@ static void render_packet(void)
         offline_audio_render(microphone_format, packet, size);
         if (offline_audio_format() != microphone_format) schedule_profile();
     } else {
-        stream_core_render(&stream, packet, size);
+        stream_audio_render(&stream, packet, size);
     }
     if (stream.usb_active) mic_count++;
 }

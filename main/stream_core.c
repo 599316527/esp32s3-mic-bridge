@@ -142,37 +142,55 @@ void stream_core_usb(stream_core_t *stream, bool active)
     stream->usb_active = active;
 }
 
-void stream_core_render(stream_core_t *stream, uint8_t *output, size_t size)
+bool stream_core_start_render(stream_core_t *stream)
 {
-    memset(output, 0, size);
     if (stream->state == STREAM_ARMED ||
         (stream->state == STREAM_BUFFERING && stream->playback_requested)) {
         const size_t remaining = stream->total - stream->played;
         const size_t required = remaining < stream->prefill_bytes ?
                                 remaining : stream->prefill_bytes;
         if (stream->buffered < required) {
-            return;
+            return false;
         }
         stream->state = STREAM_PLAYING;
         stream->error = "";
     }
-    if (stream->state != STREAM_PLAYING) {
-        return;
-    }
+    return stream->state == STREAM_PLAYING;
+}
+
+void stream_core_peek(const stream_core_t *stream, size_t offset, uint8_t *output, size_t count)
+{
+    const size_t head = (stream->head + offset) % stream->capacity;
+    const size_t first = count < stream->capacity - head ? count : stream->capacity - head;
+    memcpy(output, stream->data + head, first);
+    memcpy(output + first, stream->data, count - first);
+}
+
+void stream_core_consume(stream_core_t *stream, size_t count)
+{
+    stream->head = (stream->head + count) % stream->capacity;
+    stream->buffered -= count;
+}
+
+void stream_core_underrun(stream_core_t *stream)
+{
+    stream->underruns++;
+    stream->state = STREAM_BUFFERING;
+    stream->error = "Audio buffer underrun; waiting for prebuffer";
+}
+
+void stream_core_render(stream_core_t *stream, uint8_t *output, size_t size)
+{
+    memset(output, 0, size);
+    if (!stream_core_start_render(stream)) return;
     const size_t remaining = stream->total - stream->played;
     const size_t count = size < remaining ? size : remaining;
     if (stream->buffered < count) {
-        stream->underruns++;
-        stream->state = STREAM_BUFFERING;
-        stream->error = "Audio buffer underrun; waiting for prebuffer";
+        stream_core_underrun(stream);
         return;
     }
-    const size_t first = count < stream->capacity - stream->head ?
-                         count : stream->capacity - stream->head;
-    memcpy(output, stream->data + stream->head, first);
-    memcpy(output + first, stream->data, count - first);
-    stream->head = (stream->head + count) % stream->capacity;
-    stream->buffered -= count;
+    stream_core_peek(stream, 0, output, count);
+    stream_core_consume(stream, count);
     stream->played += count;
     if (stream->played == stream->total) {
         stream->state = STREAM_DONE;

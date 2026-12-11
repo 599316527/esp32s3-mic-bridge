@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { IconDownload, IconFileMusic, IconLoader2, IconPlus, IconTrash } from "@tabler/icons-react";
-import { ContextMenu } from "radix-ui";
+import { IconArrowBackUp, IconDownload, IconLoader2, IconPlus, IconTrash } from "@tabler/icons-react";
 import { sampleRates } from "./api";
 import { Button } from "./components/ui/button";
 import { Switch } from "./components/ui/switch";
@@ -12,32 +11,132 @@ import { FileName } from "./file-name";
 import { formatDuration } from "./format";
 import { messages } from "./i18n";
 import { opusBytes, opusSeconds, supportsOfflineOpus } from "./offline-opus";
-import { compressionFirmwareVersion, fitAudio, overwriteFirmwareVersion } from "./offline-transfer";
+import { compressionFirmwareVersion, deleteFirmwareVersion, fileNameFirmwareVersion, fitAudio } from "./offline-transfer";
+import type { StorageSegment } from "./offline-transfer";
 import { readAudioDuration } from "./pcm";
 import type { AudioFormat } from "./pcm";
 import { player } from "./player";
 import type { Track } from "./player";
+import { readOfflinePreferences, saveOfflinePreferences } from "./preferences";
+import type { OfflinePreferences } from "./preferences";
 import { localizedMessage } from "./ui-error";
 
-const selectClass = "h-8 rounded-md border border-input bg-background px-1.5 text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 sm:px-2";
+const selectClass = "h-8 rounded-md border px-1.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 sm:px-2";
 
-function planTracks(tracks: readonly Track[], selected: ReadonlySet<string>, available: number, format: AudioFormat, compressed: boolean) {
-  const planned = new Map<string, { track: Track; bytes: number; partial: boolean }>();
+function audioSeconds(bytes: number, format: AudioFormat, compressed: boolean): number {
+  return compressed ? opusSeconds(bytes, format.channels) : bytes / (format.sampleRate * format.channels * 2);
+}
+
+const storageTime = (seconds: number) => formatDuration(seconds).padStart(5, "0");
+
+type FileSettings = AudioFormat & { compress: boolean; storeNames: boolean };
+type FileOverrides = OfflinePreferences["files"];
+type PlannedTrack = { track: Track; settings: FileSettings; bytes: number; duration: number; partial: boolean };
+
+function AudioSettingsCells({ settings, disabled, compressionHint, namesUnavailable, onChange }: {
+  settings?: FileSettings;
+  disabled: boolean;
+  compressionHint: string;
+  namesUnavailable: boolean;
+  onChange: (changes: Partial<FileSettings>) => void;
+}) {
+  const labels = messages.deviceDownload;
+  return <>
+    <td>
+      <select aria-label={labels.sampleRate} className={selectClass} value={settings?.sampleRate ?? ""} disabled={disabled}
+        onChange={event => onChange({ sampleRate: Number(event.target.value) })}>
+        {!settings && <option value="" disabled>{labels.sampleRate}</option>}
+        {sampleRates.map(rate => <option key={rate} value={rate}>{rate / 1000} kHz</option>)}
+      </select>
+    </td>
+    <td>
+      <select aria-label={labels.channels} className={selectClass} value={settings?.channels ?? ""} disabled={disabled}
+        onChange={event => onChange({ channels: event.target.value === "2" ? 2 : 1 })}>
+        {!settings && <option value="" disabled>{labels.channels}</option>}
+        <option value={1}>{messages.deviceChannels.mono}</option>
+        <option value={2}>{messages.deviceChannels.stereo}</option>
+      </select>
+    </td>
+    <td title={compressionHint || undefined}>
+      {settings ? (
+        <Switch aria-label={labels.compression} checked={settings.compress} disabled={disabled || !!compressionHint}
+          onCheckedChange={compress => onChange({ compress })} />
+      ) : (
+        <select aria-label={labels.compression} className={selectClass} value="" disabled={disabled || !!compressionHint}
+          onChange={event => onChange({ compress: event.target.value === "opus" })}>
+          <option value="" disabled>{labels.compression}</option>
+          <option value="pcm">PCM16</option>
+          <option value="opus">Opus</option>
+        </select>
+      )}
+    </td>
+    <td title={namesUnavailable ? labels.storeNamesFirmware(fileNameFirmwareVersion) : undefined}>
+      {settings ? (
+        <Switch aria-label={labels.storeNames} checked={settings.storeNames} disabled={disabled || namesUnavailable}
+          onCheckedChange={storeNames => onChange({ storeNames })} />
+      ) : (
+        <select aria-label={labels.storeNames} className={selectClass} value="" disabled={disabled || namesUnavailable}
+          onChange={event => onChange({ storeNames: event.target.value === "on" })}>
+          <option value="" disabled>{labels.storeNames}</option>
+          <option value="on">{labels.on}</option>
+          <option value="off">{labels.off}</option>
+        </select>
+      )}
+    </td>
+  </>;
+}
+
+function AudioRow({ disabled, deleteHint, pendingDelete = false, initialHint, onDelete, children }: {
+  disabled: boolean; deleteHint?: string; pendingDelete?: boolean;
+  initialHint?: { message: string; dismiss: () => void } | undefined; onDelete: () => void; children: ReactNode;
+}) {
+  const ActionIcon = pendingDelete ? IconArrowBackUp : IconTrash;
+  const actionLabel = deleteHint ?? (pendingDelete ? messages.deviceDownload.undoDelete : messages.deleteAudio);
+  return (
+    <tr>
+      {children}
+      <td className="offline-row-action">
+        <Tooltip defaultOpen={!!initialHint} onOpenChange={open => { if (!open) initialHint?.dismiss(); }}>
+          <TooltipTrigger asChild>
+            <span className="inline-flex rounded-md" tabIndex={disabled || !!deleteHint ? 0 : undefined}>
+              <Button type="button" size="icon" variant="ghost" aria-label={actionLabel} disabled={disabled || !!deleteHint}
+                onClick={onDelete}>
+                <ActionIcon aria-hidden="true" />
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{initialHint?.message ?? actionLabel}</TooltipContent>
+        </Tooltip>
+      </td>
+    </tr>
+  );
+}
+
+function planTracks(tracks: readonly Track[], selected: ReadonlySet<string>, available: number, settingsFor: (id: string) => FileSettings) {
+  const tracksById = new Map(tracks.map(track => [track.id, track]));
+  const planned = new Map<string, PlannedTrack>();
   let allocated = 0;
-  for (const track of tracks) {
-    if (!selected.has(track.id) || !track.duration) continue;
+  for (const id of selected) {
+    const track = tracksById.get(id);
+    if (!track?.duration) continue;
+    const settings = settingsFor(id);
+    const { compress: compressed } = settings;
+    const format = settings;
     const bytes = compressed ? opusBytes(track.duration, format.channels) :
       Math.round(track.duration * format.sampleRate) * format.channels * 2;
     const fit = fitAudio(bytes, available - allocated, format, compressed);
     if (!fit.payload) break;
-    planned.set(track.id, { track, bytes: fit.allocated, partial: fit.payload < bytes });
+    const partial = fit.payload < bytes;
+    const duration = partial ? Math.min(track.duration, audioSeconds(fit.payload, format, compressed)) : track.duration;
+    planned.set(track.id, { track, settings, bytes: fit.allocated, duration, partial });
     allocated += fit.allocated;
   }
   return { planned, allocated };
 }
 
 type Storage = Awaited<ReturnType<typeof player.readDeviceStorage>>;
-type Transfer = { stored: number[]; queued: number[]; used: number; progress: number };
+type Transfer = { stored: StorageSegment[]; queued: PlannedTrack[]; completed: number; staged: number; progress: number };
+type PendingDeletes = { revision: number; offsets: ReadonlySet<number> };
 
 export function OfflinePage({ device, tracks, brand, controls, controlling }: {
   device: Device; tracks: readonly Track[]; brand: ReactNode; controls: ReactNode; controlling: boolean;
@@ -45,39 +144,48 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
   const labels = messages.deviceDownload;
   const [files, setFiles] = useState(tracks);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [format, setFormat] = useState<AudioFormat>({ sampleRate: 16000, channels: 1 });
-  const [append, setAppend] = useState(true);
-  const [compress, setCompress] = useState(false);
+  const [deletes, setDeletes] = useState<PendingDeletes>();
+  const [showInitialStorageHint, setShowInitialStorageHint] = useState<boolean>();
+  const [preferences, setPreferences] = useState(readOfflinePreferences);
+  const [fileSettings, setFileSettings] = useState(() => preferences.files);
+  const defaultFormat: AudioFormat = {
+    sampleRate: preferences.format?.sampleRate ?? device.sampleRate ?? sampleRates[0],
+    channels: preferences.format?.channels ?? device.channels ?? 1,
+  };
   const [opusSupported, setOpusSupported] = useState<boolean>();
-  const [fullTooltipOpen, setFullTooltipOpen] = useState(false);
   const [storage, setStorage] = useState<Storage>();
   const [reading, setReading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [transfer, setTransfer] = useState<Transfer>();
   const filesId = useId();
-  const appendId = useId();
-  const compressId = useId();
-  const appendTooltipId = `${appendId}-full`;
   const picker = useRef<HTMLInputElement>(null);
-  const hasShownFullTooltip = useRef(false);
   const ready = device.state === "online" && device.supportsStorage;
-  const canOverwrite = !!device.firmwareVersion &&
-    device.firmwareVersion.localeCompare(overwriteFirmwareVersion, "en", { numeric: true }) >= 0;
   const canCompress = !!device.firmwareVersion &&
     device.firmwareVersion.localeCompare(compressionFirmwareVersion, "en", { numeric: true }) >= 0;
+  const canStoreNames = !!device.firmwareVersion &&
+    device.firmwareVersion.localeCompare(fileNameFirmwareVersion, "en", { numeric: true }) >= 0;
   const compressionHint = !canCompress ? labels.compressionFirmware(compressionFirmwareVersion) :
-    opusSupported === false ? labels.compressionBrowser : "";
-  const compressed = compress && canCompress && opusSupported === true;
-  const overwriteUnavailable = ready && !append && !canOverwrite;
+    opusSupported === true ? "" : labels.compressionBrowser;
+  const compressionSupported = canCompress && opusSupported === true;
+  function settingsFor(id: string, overrides: FileOverrides = fileSettings): FileSettings {
+    const custom = overrides[id];
+    return {
+      sampleRate: custom?.sampleRate ?? defaultFormat.sampleRate,
+      channels: custom?.channels ?? defaultFormat.channels,
+      compress: compressionSupported && (custom?.compress ?? preferences.compress),
+      storeNames: canStoreNames && (custom?.storeNames ?? preferences.storeNames),
+    };
+  }
+  const pendingDeletes = deletes?.revision === storage?.revision ? deletes : undefined;
+  const retained = storage?.segments.filter(segment => !pendingDeletes?.offsets.has(segment.offset)) ?? [];
   const capacity = storage?.capacity ?? 0;
-  const baseUsed = append ? storage?.used ?? 0 : 0;
+  const baseUsed = retained.reduce((total, segment) => total + segment.bytes, 0);
   const available = capacity - baseUsed;
-  const plan = planTracks(files, selected, available, format, compressed);
+  const plan = planTracks(files, selected, available, settingsFor);
   const writing = transfer !== undefined;
-  const appendFull = append && ready && !reading && !writing && capacity > 0 && available === 0;
-  const showFullTooltip = appendFull && fullTooltipOpen;
   const busy = !ready || reading || adding || writing || controlling;
-  const canAdd = !busy && !!fitAudio(Infinity, available - plan.allocated, format, compressed).payload;
+  const canSelectAnother = available > plan.allocated;
+  const canDeleteStored = storage?.revision !== undefined;
 
   useEffect(() => {
     let current = true;
@@ -88,21 +196,13 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
   }, []);
 
   useEffect(() => {
-    if (!appendFull) {
-      setFullTooltipOpen(false);
-    } else if (!hasShownFullTooltip.current) {
-      hasShownFullTooltip.current = true;
-      setFullTooltipOpen(true);
-    }
-  }, [appendFull]);
-
-  useEffect(() => {
     const updated = new Map(tracks.map(track => [track.id, track]));
     setFiles(current => current.map(track => updated.get(track.id) ?? track));
   }, [tracks]);
 
   useEffect(() => {
     if (!ready) {
+      setDeletes(undefined);
       setStorage(undefined);
       setReading(false);
       if (device.state === "online") feedback.toast("warning", labels.unavailable);
@@ -111,7 +211,10 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
     let current = true;
     setReading(true);
     void player.readDeviceStorage(device.id).then(space => {
-      if (current) setStorage(space);
+      if (!current) return;
+      setShowInitialStorageHint(shown => shown ??
+        (space.revision !== undefined && space.used === space.capacity && space.segments.length > 0));
+      setStorage(space);
     }, error => {
       if (current) feedback.toast("error", localizedMessage(error, labels.spaceFailed));
     }).finally(() => {
@@ -120,17 +223,68 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
     return () => { current = false; };
   }, [device.id, device.state, ready, labels.spaceFailed, labels.unavailable]);
 
-  const applySelection = (next: ReadonlySet<string>, source = files, bytes = available, audioFormat = format, useOpus = compressed) => {
-    setSelected(new Set(planTracks(source, next, bytes, audioFormat, useOpus).planned.keys()));
+  const applySelection = (next: ReadonlySet<string>, source = files, overrides = fileSettings) => {
+    setSelected(new Set(planTracks(source, next, available, id => settingsFor(id, overrides)).planned.keys()));
   };
 
-  function changeFormat(next: AudioFormat): void {
-    applySelection(selected, files, available, next);
-    setFormat(next);
+  function updatePreferences(changes: Partial<OfflinePreferences>): void {
+    const next = { ...preferences, ...changes };
+    setPreferences(next);
+    saveOfflinePreferences(next);
+  }
+
+  function changeSettings(ids: readonly string[], changes: Partial<FileSettings>): void {
+    const next = { ...fileSettings };
+    const saved = { ...preferences.files };
+    const savedIds = new Set(tracks.map(track => track.id));
+    for (const id of ids) {
+      next[id] = { ...next[id], ...changes };
+      if (savedIds.has(id)) saved[id] = next[id];
+    }
+    setFileSettings(next);
+    updatePreferences({ files: saved });
+    applySelection(selected, files, next);
+  }
+
+  async function refreshStorage(): Promise<Storage | undefined> {
+    try {
+      const updated = await player.readDeviceStorage(device.id);
+      setStorage(updated);
+      return updated;
+    } catch (error) {
+      setStorage(undefined);
+      feedback.toast("error", localizedMessage(error, labels.spaceFailed));
+    }
+  }
+
+  function removeLocal(ids: readonly string[]): void {
+    const removed = new Set(ids);
+    const next = files.filter(file => !removed.has(file.id));
+    setFiles(next);
+    applySelection(selected, next);
+  }
+
+  function removeFiles(ids: readonly string[], offsets: readonly number[]): void {
+    if (busy) return;
+    if (ids.length) removeLocal(ids);
+    if (!offsets.length) return;
+    const revision = storage?.revision;
+    if (revision === undefined) {
+      feedback.toast("warning", labels.deleteFirmware(deleteFirmwareVersion));
+      return;
+    }
+    setDeletes({ revision, offsets: new Set([...(pendingDeletes?.offsets ?? []), ...offsets]) });
+  }
+
+  function undoDelete(offset: number): void {
+    if (!pendingDeletes) return;
+    const offsets = new Set(pendingDeletes.offsets);
+    offsets.delete(offset);
+    setDeletes(offsets.size ? { ...pendingDeletes, offsets } : undefined);
   }
 
   async function addFiles(added: File[]): Promise<void> {
-    if (!canAdd || !added.length) return;
+    if (busy || !added.length) return;
     setAdding(true);
     try {
       const extra = await Promise.all(added.map(async file => ({
@@ -148,67 +302,87 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
   }
 
   async function download(): Promise<void> {
-    if (busy || overwriteUnavailable || !storage || !plan.planned.size) return;
+    if (busy || !storage || (!plan.planned.size && !pendingDeletes)) return;
     const queued = [...plan.planned.values()];
-    const stored = append ? storage.segments : [];
-    const pending = queued.map(track => track.bytes);
-    const segments = [...stored];
-    const storedDuration = append ? storage.duration : 0;
-    let committed = baseUsed;
-    let overwriteStarted = false;
-    setTransfer({ stored, queued: pending, used: baseUsed, progress: 0 });
+    const segments = [...retained];
+    const remaining = new Set(pendingDeletes?.offsets);
+    let expectedRevision = pendingDeletes?.revision;
+    let completed = 0;
+    let written = 0;
+    setTransfer({ stored: [...segments], queued, completed, staged: 0, progress: 0 });
     try {
-      await player.downloadToDevice(device.id, queued.map(({ track }) => track.file), format, (space, staged, completed, duration) => {
-        if (!append) overwriteStarted = true;
-        if (space.used > committed) {
-          segments.push(space.used - committed);
-          committed = space.used;
+      await player.syncDeviceAudio(device.id, queued.map(({ track, settings }) => ({
+        file: track.file, format: settings, compressed: settings.compress, storeNames: settings.storeNames,
+      })), (staged, segment) => {
+        if (segment) {
+          segments.push(segment);
+          ++completed;
+          written += segment.bytes;
         }
-        setStorage({ ...space, segments: [...segments], duration: storedDuration === undefined ? undefined : storedDuration + duration });
-        setTransfer({ stored, queued: pending, used: space.used, progress: space.used - baseUsed + staged });
+        setTransfer({ stored: [...segments], queued, completed, staged,
+          progress: Math.min(100, Math.round(100 * (written + staged) / plan.allocated)) });
+      }, pendingDeletes && {
+        offsets: [...pendingDeletes.offsets], revision: pendingDeletes.revision,
+        onDeleted: offset => {
+          remaining.delete(offset);
+          expectedRevision = pendingDeletes.revision + pendingDeletes.offsets.size - remaining.size;
+        },
+      });
+      feedback.toast("success", queued.length ? labels.done : labels.deleteDone);
+    } catch (error) {
+      feedback.toast("error", localizedMessage(error, labels.failed));
+    } finally {
+      const fresh = await refreshStorage();
+      setDeletes(remaining.size && expectedRevision !== undefined && fresh?.revision === expectedRevision
+        ? { revision: expectedRevision, offsets: remaining } : undefined);
+      if (completed) {
         setSelected(current => {
           const next = new Set(current);
           for (const { track } of queued.slice(0, completed)) next.delete(track.id);
           return next;
         });
-      }, !append, compressed);
-      feedback.toast("success", labels.done);
-    } catch (error) {
-      const message = localizedMessage(error, labels.failed);
-      if (overwriteStarted) {
-        feedback.alert({ title: labels.overwriteInterrupted, message: `${message} ${labels.overwriteRecovery}` });
-      } else {
-        feedback.toast("error", message);
       }
-      try {
-        setStorage(await player.readDeviceStorage(device.id));
-      } catch (spaceError) {
-        console.warn(spaceError);
-        setStorage(undefined);
-      }
-    } finally {
       setTransfer(undefined);
     }
   }
 
-  const shownUsed = transfer?.used ?? baseUsed;
-  const stored = transfer?.stored ?? (append ? storage?.segments ?? [] : []);
-  const pending = transfer?.queued ?? [...plan.planned.values()].map(track => track.bytes);
-  const pendingBytes = pending.reduce((total, size) => total + size, 0);
-  let pendingStart = 0;
+  function startTransfer(): void {
+    if (!pendingDeletes) {
+      void download();
+      return;
+    }
+    feedback.alert({
+      title: labels.download,
+      message: labels.deleteOnTransfer(pendingDeletes.offsets.size),
+      action: { label: labels.download, run: () => void download() },
+    });
+  }
+
+  const stored = transfer?.stored ?? retained;
+  const pending = transfer ? transfer.queued.slice(transfer.completed) : [...plan.planned.values()];
+  const storedBytes = stored.reduce((total, segment) => total + segment.bytes, 0);
+  const pendingBytes = pending.reduce((total, segment) => total + segment.bytes, 0);
+  const usedDuration = stored.reduce((total, segment) => total +
+    (segment.duration ?? audioSeconds(segment.bytes, defaultFormat, false)), 0);
+  const pendingDuration = pending.reduce((total, segment) => total + segment.duration, 0);
+  const referenceFormat = pending[0]?.settings ?? defaultFormat;
+  const referenceCompressed = pending[0]?.settings.compress ?? (compressionSupported && preferences.compress);
+  const freePayload = fitAudio(Infinity, capacity - storedBytes - pendingBytes, referenceFormat, referenceCompressed).payload;
+  const storageBlocks = [
+    ...stored.map(({ bytes, offset }) => ({
+      key: offset, bytes, pending: false, staged: 0,
+    })),
+    ...pending.map(({ bytes, track }, i) => ({
+      key: track.id, bytes, pending: true, staged: i === 0 ? transfer?.staged ?? 0 : 0,
+    })),
+  ];
   const percent = (bytes: number) => `${Math.min(100, 100 * bytes / (capacity || 1))}%`;
-  const time = (bytes: number) => formatDuration(compressed ? opusSeconds(bytes, format.channels) :
-    bytes / (format.sampleRate * format.channels * 2)).padStart(5, "0");
-  const compressionSwitch = <Switch id={compressId} checked={compressed} disabled={busy || !canCompress || !opusSupported}
-    onCheckedChange={checked => {
-      applySelection(selected, files, available, format, checked);
-      setCompress(checked);
-    }} />;
+  const selectedIds = [...plan.planned.keys()];
+  const selectedCount = selectedIds.length;
   const startButton = (
-    <Button type="button" disabled={busy || overwriteUnavailable || !plan.planned.size}
-      onClick={() => void download()}>
+    <Button type="button" disabled={busy || !storage || (!plan.planned.size && !pendingDeletes)} onClick={startTransfer}>
       {writing ? <IconLoader2 className="animate-spin" aria-hidden="true" /> : <IconDownload aria-hidden="true" />}
-      {writing ? labels.working : labels.download}
+      {transfer ? (transfer.queued.length ? labels.working : labels.deleting) : labels.download}
     </Button>
   );
 
@@ -219,142 +393,138 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
         event.currentTarget.value = "";
         void addFiles(added);
       }} />
-      <header className="banner">
+      <header className="banner offline-banner">
         <div className="banner-inner">
           <div className="banner-group banner-start">
             {brand}
             <Button type="button" size="sm" variant="outline" className="banner-add banner-add-main"
-              aria-label={labels.add} title={labels.add} disabled={!canAdd} onClick={() => picker.current?.click()}>
+              aria-label={labels.add} title={labels.add} disabled={busy} onClick={() => picker.current?.click()}>
               <IconPlus aria-hidden="true" /><span>{labels.add}</span>
             </Button>
           </div>
-          <div className="offline-transfer-button">
-            {overwriteUnavailable ? (
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="inline-flex cursor-not-allowed rounded-md focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                      tabIndex={0}>{startButton}</span>
-                  </TooltipTrigger>
-                  <TooltipContent>{labels.overwriteUnavailable(overwriteFirmwareVersion)}</TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            ) : startButton}
-          </div>
+          <div className="offline-transfer-button">{startButton}</div>
           <div className="banner-group banner-end">{controls}</div>
         </div>
       </header>
       <main className="offline-page" aria-label={labels.offlinePlayback}>
         <div className="offline-storage">
-          <label htmlFor={appendId} className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-sm font-medium">
-            {labels.append}
-            <TooltipProvider>
-              <Tooltip open={showFullTooltip} onOpenChange={open => { if (!open) setFullTooltipOpen(false); }}>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex">
-                    <Switch id={appendId} checked={append} disabled={adding || writing || controlling}
-                      aria-describedby={showFullTooltip ? appendTooltipId : undefined} onCheckedChange={setAppend} />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent id={appendTooltipId} align="start">{labels.appendFull}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          </label>
-          <div className="inline-flex flex-wrap items-center gap-2 text-sm" role="group" aria-label={labels.offlinePlayback}>
-            <span className="font-medium">{labels.offlinePlayback}</span>
-            <select aria-label={messages.deviceSampleRate.label} className={selectClass} value={format.sampleRate}
-              disabled={busy} onChange={event => changeFormat({ ...format, sampleRate: Number(event.target.value) })}>
-              {sampleRates.map(rate => <option key={rate} value={rate}>{rate / 1000} kHz</option>)}
-            </select>
-            <select aria-label={messages.deviceChannels.label} className={selectClass} value={format.channels}
-              disabled={busy} onChange={event => changeFormat({ ...format, channels: event.target.value === "2" ? 2 : 1 })}>
-              <option value={1}>{messages.deviceChannels.mono}</option>
-              <option value={2}>{messages.deviceChannels.stereo}</option>
-            </select>
-            <label htmlFor={compressId} className="inline-flex shrink-0 cursor-pointer items-center gap-2 font-medium">
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild><span tabIndex={0}>{labels.compression}</span></TooltipTrigger>
-                  <TooltipContent>{labels.compressionCodec}</TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-              {compressionHint ? (
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger asChild><span tabIndex={0} className="inline-flex">{compressionSwitch}</span></TooltipTrigger>
-                    <TooltipContent>{compressionHint}</TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              ) : compressionSwitch}
-            </label>
+          {!!transfer?.queued.length && <span className="sr-only" role="progressbar" aria-label={labels.working} aria-valuenow={transfer.progress} />}
+          <div className="flex h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+            {storageBlocks.map(({ key, bytes, pending, staged }) => (
+              <span key={key} className={`offline-segment ${pending ? "bg-primary/35" : "bg-foreground/65"}`}
+                style={{ width: percent(bytes) }}>
+                {staged > 0 && <span className="block h-full bg-primary"
+                  style={{ width: `${Math.min(100, 100 * staged / bytes)}%` }} />}
+              </span>
+            ))}
           </div>
-          <div className="min-w-0 grow basis-40">
-            <div className="flex h-3 overflow-hidden rounded-full bg-muted" role={writing ? "progressbar" : undefined}
-              aria-label={writing ? labels.working : undefined}
-              aria-valuenow={transfer ? Math.min(100, Math.round(100 * transfer.progress / pendingBytes)) : undefined}>
-              {stored.map((size, i) => <span key={i} className="offline-segment bg-foreground/65" style={{ width: percent(size) }} />)}
-              {pending.map((size, i) => {
-                const written = transfer ? Math.max(0, Math.min(size, transfer.progress - pendingStart)) : 0;
-                pendingStart += size;
-                return <span key={i} className="offline-segment bg-primary/35" style={{ width: percent(size) }}>
-                  <span className="block h-full bg-primary" style={{ width: `${100 * written / size}%` }} />
-                </span>;
-              })}
-            </div>
-            <div className="mt-1 flex flex-wrap justify-between gap-x-3 text-xs tabular-nums text-muted-foreground">
-              <span>{labels.used} {storage?.duration !== undefined ? formatDuration(append || transfer ? storage.duration : 0).padStart(5, "0") :
-                time(shownUsed)}</span>
-              <span>{labels.free} {time(fitAudio(Infinity, capacity - shownUsed, format, compressed).payload)}</span>
-            </div>
+          <div className="mt-1 flex flex-wrap justify-between gap-x-3 text-xs tabular-nums text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-full bg-foreground/65" aria-hidden="true" />
+              {pendingDeletes ? labels.retained : labels.used} {storageTime(usedDuration)}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-full bg-primary/35" aria-hidden="true" />
+              {labels.toWrite} {storageTime(pendingDuration)}
+            </span>
+            <span>{labels.free} {storageTime(audioSeconds(freePayload, referenceFormat, referenceCompressed))}</span>
           </div>
         </div>
         {adding && <p role="status" className="text-sm text-muted-foreground">{labels.reading}</p>}
-        <ul className="grid min-h-0 flex-1 grid-cols-2 content-start gap-3 overflow-auto sm:grid-cols-3 lg:grid-cols-5">
-          {files.map(track => {
-            const queued = plan.planned.get(track.id);
-            const checked = writing ? selected.has(track.id) : !!queued;
-            const nameId = `${filesId}-${track.id}`;
-            return <ContextMenu.Root key={track.id}>
-              <ContextMenu.Trigger asChild disabled={writing || adding}>
-                <li className="min-w-0">
-                  <label className="flex h-full min-w-0 cursor-pointer flex-col items-center gap-2 rounded-lg p-3 text-center text-sm has-checked:bg-primary/10 has-focus-visible:ring-2 has-focus-visible:ring-ring/50 has-focus-visible:ring-inset has-disabled:cursor-not-allowed has-disabled:opacity-60">
-                    <span className="relative shrink-0">
-                      <IconFileMusic className="size-12 text-muted-foreground" aria-hidden="true" />
-                      <input type="checkbox" checked={checked} aria-labelledby={nameId}
-                        aria-describedby={queued?.partial ? `${nameId}-partial` : undefined}
-                        className="absolute -top-1 left-1/2 size-4 -translate-x-1/2 cursor-inherit accent-primary"
-                        disabled={busy || !track.duration || (!checked && !canAdd)} onChange={event => {
-                          const next = new Set(selected);
-                          if (event.target.checked) next.add(track.id);
-                          else next.delete(track.id);
-                          applySelection(next);
-                        }} />
-                    </span>
-                    <span className="block w-full min-w-0">
-                      <FileName id={nameId} name={track.file.name} />
-                      <span className="block text-xs tabular-nums text-muted-foreground">
-                        {track.duration === undefined ? "—" : formatDuration(track.duration)}
-                      </span>
-                    </span>
-                    {queued?.partial && <span id={`${nameId}-partial`} className="text-xs text-muted-foreground">{labels.partial}</span>}
-                  </label>
-                </li>
-              </ContextMenu.Trigger>
-              <ContextMenu.Portal>
-                <ContextMenu.Content className="z-50 min-w-32 rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
-                  <ContextMenu.Item className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive outline-none focus:bg-destructive/10"
-                    onSelect={() => {
-                      const next = files.filter(file => file.id !== track.id);
-                      setFiles(next);
-                      applySelection(selected, next);
-                    }}>
-                    <IconTrash className="size-4" aria-hidden="true" />{messages.deleteAudio}
-                  </ContextMenu.Item>
-                </ContextMenu.Content>
-              </ContextMenu.Portal>
-            </ContextMenu.Root>;
-          })}
-        </ul>
+        <p className="text-sm text-muted-foreground">{labels.formatChange}</p>
+        <div className="offline-table-scroll min-h-0 overflow-auto rounded-xl border">
+          <TooltipProvider>
+          <table className="offline-table w-full min-w-[856px] table-fixed text-sm" aria-label={labels.offlinePlayback}>
+            <colgroup>
+              <col className="w-10" />
+              <col />
+              <col className="w-20" />
+              <col className="w-32" />
+              <col className="w-28" />
+              <col className="w-28" />
+              <col className="w-36" />
+              <col className="w-12" />
+            </colgroup>
+            <thead className="sticky top-0 z-10">
+              <tr className="offline-table-actions">
+                <td colSpan={3}>
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium tabular-nums">{labels.selectedFiles(selectedCount)}</span>
+                    <Button type="button" size="sm" variant="ghost" disabled={busy || selectedCount === 0}
+                      onClick={() => removeFiles(selectedIds, [])}>
+                      <IconTrash aria-hidden="true" />{labels.deleteSelected}
+                    </Button>
+                  </div>
+                </td>
+                <AudioSettingsCells disabled={busy || !selectedIds.length} compressionHint={compressionHint}
+                  namesUnavailable={!canStoreNames} onChange={changes => changeSettings(selectedIds, changes)} />
+                <td />
+              </tr>
+              <tr>
+                <th />
+                <th scope="col">{labels.fileName}</th>
+                <th scope="col">{labels.duration}</th>
+                <th scope="col">{labels.sampleRate}</th>
+                <th scope="col">{labels.channels}</th>
+                <th scope="col" title={labels.compressionCodec}>{labels.compression}</th>
+                <th scope="col">{labels.storeNames}</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {storage?.segments.map(({ offset, name, duration, format, compressed }, i) => {
+                const nameId = `${filesId}-stored-${offset}`;
+                const marked = pendingDeletes?.offsets.has(offset) ?? false;
+                return <AudioRow key={offset} disabled={busy} pendingDelete={marked}
+                  initialHint={i === 0 && showInitialStorageHint ? {
+                    message: labels.storageFullDeleteHint, dismiss: () => setShowInitialStorageHint(false),
+                  } : undefined}
+                  {...(!canDeleteStored ? { deleteHint: labels.deleteFirmware(deleteFirmwareVersion) } : {})}
+                  onDelete={() => marked ? undoDelete(offset) : removeFiles([], [offset])}>
+                  <td />
+                  <td>
+                    <div className="flex items-center gap-2">
+                      <FileName id={nameId} name={name ?? labels.storedAudio(i + 1)}
+                        className={marked ? "font-medium line-through text-muted-foreground" : "font-medium"} />
+                      <span className="offline-device-tag shrink-0 rounded-full px-2 py-0.5 text-xs">{labels.onDevice}</span>
+                      {marked && <span className="sr-only">{labels.pendingDelete}</span>}
+                    </div>
+                  </td>
+                  <td className="tabular-nums text-muted-foreground">{duration === undefined ? "—" : formatDuration(duration)}</td>
+                  <td className="tabular-nums">{format ? `${format.sampleRate / 1000} kHz` : "—"}</td>
+                  <td>{format ? format.channels === 1 ? messages.deviceChannels.mono : messages.deviceChannels.stereo : "—"}</td>
+                  <td>{compressed === undefined ? "—" : compressed ? "Opus" : "PCM16"}</td>
+                  <td>{name ? labels.on : labels.off}</td>
+                </AudioRow>;
+              })}
+              {files.map(track => {
+                const queued = plan.planned.get(track.id);
+                const checked = writing ? selected.has(track.id) : !!queued;
+                const nameId = `${filesId}-${track.id}`;
+                return <AudioRow key={track.id} disabled={busy} onDelete={() => removeFiles([track.id], [])}>
+                  <td>
+                    <input type="checkbox" className="size-4" checked={checked} aria-labelledby={nameId}
+                      aria-describedby={queued?.partial ? `${nameId}-partial` : undefined}
+                      disabled={busy || !track.duration || (!checked && !canSelectAnother)} onChange={event => {
+                        const next = new Set(selected);
+                        if (event.target.checked) next.add(track.id);
+                        else next.delete(track.id);
+                        applySelection(next);
+                      }} />
+                  </td>
+                  <td>
+                    <FileName id={nameId} name={track.file.name} className="font-medium" />
+                    {queued?.partial && <p id={`${nameId}-partial`} className="text-xs whitespace-normal text-muted-foreground">{labels.partial}</p>}
+                  </td>
+                  <td className="tabular-nums text-muted-foreground">{track.duration === undefined ? "—" : formatDuration(track.duration)}</td>
+                  <AudioSettingsCells settings={settingsFor(track.id)} disabled={busy} compressionHint={compressionHint}
+                    namesUnavailable={!canStoreNames} onChange={changes => changeSettings([track.id], changes)} />
+                </AudioRow>;
+              })}
+            </tbody>
+          </table>
+          </TooltipProvider>
+        </div>
       </main>
     </>
   );

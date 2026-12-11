@@ -11,18 +11,22 @@ import (
 type transport string
 
 const (
-	usb             transport = "usb"
-	bt              transport = "bt"
-	bleService                = "83b90001-0c40-4b33-ae46-8a7b612bed12"
-	bleAckUUID                = "83b9000a-0c40-4b33-ae46-8a7b612bed12"
-	bleStoreUUID              = "83b9000c-0c40-4b33-ae46-8a7b612bed12"
-	audioStatusSize           = 40
+	usb                  transport = "usb"
+	bt                   transport = "bt"
+	bleService                     = "83b90001-0c40-4b33-ae46-8a7b612bed12"
+	bleAckUUID                     = "83b9000a-0c40-4b33-ae46-8a7b612bed12"
+	bleRestartUUID                 = "83b90007-0c40-4b33-ae46-8a7b612bed12"
+	bleStreamRequestUUID           = "83b90008-0c40-4b33-ae46-8a7b612bed12"
+	bleStoreUUID                   = "83b9000c-0c40-4b33-ae46-8a7b612bed12"
+	bleStoreSegmentsUUID           = "83b9000d-0c40-4b33-ae46-8a7b612bed12"
+	audioStatusSize                = 40
 )
 
 type target struct {
 	Transport transport `json:"transport"`
 	ID        string    `json:"id"`
 	Name      string    `json:"name,omitempty"`
+	Serial    string    `json:"serial,omitempty"`
 }
 
 type link interface {
@@ -32,7 +36,10 @@ type link interface {
 	channels([]byte) (int, error)
 	readName([]byte) (int, error)
 	writeName([]byte) error
+	restart() error
+	streamRequest() (byte, bool, error)
 	storeStatus([]byte) (int, error)
+	storeSegments(uint16, []byte) (int, error)
 	storeCommand([]byte) error
 	command([]byte) error
 	write([]byte) error
@@ -67,6 +74,7 @@ const (
 	cmdSampleRate  = 7
 	cmdFormat      = 8
 	cmdBeginStereo = 9
+	cmdBeginOpus   = 10
 )
 
 var errDeviceMissing = errors.New("device not found")
@@ -125,6 +133,9 @@ type audioStatus struct {
 }
 
 func readStatus(l link, mode transport) (audioStatus, error) {
+	if l == nil {
+		return audioStatus{}, errNoConnection
+	}
 	var b [audioStatusSize]byte
 	n, err := l.status(b[:])
 	if err != nil {

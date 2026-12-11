@@ -11,12 +11,12 @@ import (
 	"syscall"
 )
 
-func lockDaemon() (*os.File, error) {
+func lockDaemon(selected target) (*os.File, error) {
 	dir, err := stateDir()
 	if err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, "control.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile(filepath.Join(dir, daemonKey(selected)+".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -30,25 +30,25 @@ func lockDaemon() (*os.File, error) {
 	return lock, nil
 }
 
-func listenDaemon() (net.Listener, error) {
+func listenDaemon(selected target) (net.Listener, error) {
 	dir, err := stateDir()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "control.sock")
+	path := filepath.Join(dir, daemonKey(selected)+".sock")
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	return net.Listen("unix", path)
 }
 
-func dialDaemon(ctx context.Context) (net.Conn, error) {
+func dialDaemon(ctx context.Context, selected target) (net.Conn, error) {
 	dir, err := stateDir()
 	if err != nil {
 		return nil, err
 	}
 	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "unix", filepath.Join(dir, "control.sock"))
+	conn, err := dialer.DialContext(ctx, "unix", filepath.Join(dir, daemonKey(selected)+".sock"))
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 		return nil, errNoConnection
 	}

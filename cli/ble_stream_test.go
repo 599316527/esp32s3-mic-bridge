@@ -32,15 +32,48 @@ func TestBluetoothStreamContinuesAfterPartialAcknowledgement(t *testing.T) {
 	}
 }
 
+func TestBluetoothPreloadWaitsForResume(t *testing.T) {
+	const frame = 486
+	pcm := make([]byte, 60*frame+2)
+	initial := audioStatus{Session: 1, State: buffering, MTU: 517, Total: uint32(len(pcm)),
+		Capacity: uint32(len(pcm)), Preload: 10 * frame}
+	l := &ackTestDevice{t: t, initial: initial, updates: make(chan audioStatus, 1), preloaded: make(chan struct{}, 1)}
+	d := &daemon{target: target{Transport: bt}, link: l, holdPlayback: true, streamActive: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := d.feedStream(ctx, bytes.NewReader(pcm), initial)
+		finished <- err
+	}()
+	select {
+	case <-l.preloaded:
+	case <-ctx.Done():
+		t.Fatal("audio did not preload before playback")
+	}
+	if _, err := d.handle(ctx, request{Command: "resume"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil || !l.played || len(l.received) != len(pcm) {
+			t.Fatalf("resume: bytes=%d, played=%t, err=%v", len(l.received), l.played, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("audio did not start after resume")
+	}
+}
+
 type ackTestDevice struct {
 	link
-	t        *testing.T
-	initial  audioStatus
-	updates  chan audioStatus
-	received []byte
-	acked    uint32
-	reads    int
-	played   bool
+	t         *testing.T
+	initial   audioStatus
+	updates   chan audioStatus
+	received  []byte
+	acked     uint32
+	reads     int
+	played    bool
+	preloaded chan struct{}
 }
 
 func (l *ackTestDevice) audioAcks() <-chan audioStatus { return l.updates }
@@ -84,14 +117,26 @@ func (l *ackTestDevice) status(b []byte) (int, error) {
 	l.t.Helper()
 	l.reads++
 	if !l.played {
-		l.t.Fatal("polled for acknowledged bytes while notifications were flowing")
+		if l.preloaded == nil {
+			l.t.Fatal("polled for acknowledged bytes while notifications were flowing")
+		}
+		select {
+		case l.preloaded <- struct{}{}:
+		default:
+		}
 	}
 	b[0], b[1], b[39] = 5, byte(done), 1
+	if !l.played {
+		b[1] = byte(armed)
+		binary.LittleEndian.PutUint32(b[20:], l.acked)
+	}
 	le := binary.LittleEndian
 	le.PutUint32(b[4:], l.initial.Session)
 	le.PutUint32(b[8:], l.initial.Total)
 	le.PutUint32(b[12:], l.acked)
-	le.PutUint32(b[16:], l.acked)
+	if l.played {
+		le.PutUint32(b[16:], l.acked)
+	}
 	le.PutUint32(b[24:], l.initial.Capacity)
 	le.PutUint32(b[28:], l.initial.Preload)
 	le.PutUint16(b[36:], l.initial.MTU)
