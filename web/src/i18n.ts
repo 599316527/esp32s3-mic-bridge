@@ -2,9 +2,9 @@ type Language = "zh" | "en";
 
 const en = {
   connectionScenario: "Use case",
-  bluetoothTab: "Across devices",
-  usbTab: "Same computer",
-  offlineTab: "Offline",
+  bluetoothTab: "Cross-device streaming",
+  usbTab: "Local streaming",
+  offlineTab: "Offline playback",
   offlineConnectionOptions: "More connection options",
   offlineDownloadStep: "① Download",
   offlinePlayStep: "② Play",
@@ -176,7 +176,7 @@ const en = {
     choose: "Select port and flash",
     close: "Close",
     eraseFlash: "Erase Flash",
-    eraseFlashWarning: "This deletes all offline audio and device settings",
+    eraseFlashWarning: "Deletes offline audio and device settings",
     eraseFailed: "Could not erase the Flash. Reconnect the board in flashing mode and retry.",
     retry: "Retry",
     progress: "Flashing progress",
@@ -238,9 +238,9 @@ const en = {
 
 const zh: typeof en = {
   connectionScenario: "使用场景",
-  bluetoothTab: "跨设备",
-  usbTab: "本机",
-  offlineTab: "离线",
+  bluetoothTab: "跨设备串流",
+  usbTab: "本机串流",
+  offlineTab: "离线播放",
   offlineConnectionOptions: "更多连接方式",
   offlineDownloadStep: "①下载",
   offlinePlayStep: "②播放",
@@ -412,7 +412,7 @@ const zh: typeof en = {
     choose: "选择串口并烧录",
     close: "关闭",
     eraseFlash: "清空 Flash",
-    eraseFlashWarning: "会删除设备中的离线音频和设置",
+    eraseFlashWarning: "删除设备中的离线音频和设置",
     eraseFailed: "无法清空 Flash，请重新进入刷机模式后重试。",
     retry: "重试",
     progress: "烧录进度",

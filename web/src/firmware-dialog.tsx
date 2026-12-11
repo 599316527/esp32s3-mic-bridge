@@ -1,7 +1,8 @@
 import { IconDeviceUsb } from "@tabler/icons-react";
-import { useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "./components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "./components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import { feedback } from "./feedback";
 import type { FlashProgress } from "./firmware";
 import { picoBootDevice, type FirmwareVersions } from "./firmware-version";
@@ -18,7 +19,6 @@ export function FirmwareButton({ disabled, versions }: {
   const [open, setOpen] = useState(false);
   const [board, setBoard] = useState<"esp32" | "pico">("esp32");
   const [eraseAll, setEraseAll] = useState(false);
-  const eraseWarningId = useId();
   const pending = useRef(false);
   const serial = window.isSecureContext ? navigator.serial : undefined;
   const usb = window.isSecureContext ? navigator.usb : undefined;
@@ -127,15 +127,6 @@ export function FirmwareButton({ disabled, versions }: {
             {!pico && <img className="connection-illustration mx-auto mt-6 block sm:mt-8" src="/illustrations/firmware-flash.webp"
               width="2172" height="724" alt={messages.flash.illustrationAlt} />}
         </div>
-        <div className="mt-5">
-          <label className="inline-flex items-center gap-2 text-sm font-medium">
-            <input type="checkbox" className="size-4 accent-[var(--action)]" checked={eraseAll}
-              disabled={busy || state.phase === "success"} aria-describedby={eraseAll ? eraseWarningId : undefined}
-              onChange={event => setEraseAll(event.currentTarget.checked)} />
-            {messages.flash.eraseFlash}
-          </label>
-          {eraseAll && <p id={eraseWarningId} className="mt-1 ml-6 text-sm text-muted-foreground">{messages.flash.eraseFlashWarning}</p>}
-        </div>
         <p className="text-sm not-empty:mt-2" role="status">
           {state.phase === "error" || state.phase === "success" ? "" : state.phase === "selecting" && pico ? messages.flash.picoSelecting :
             messages.flash.status[state.phase]}{state.phase === "writing" && ` ${state.percent}%`}
@@ -143,16 +134,30 @@ export function FirmwareButton({ disabled, versions }: {
         {state.phase === "writing" && (
           <progress className="firmware-progress" value={state.percent} max={100} aria-label={messages.flash.progress} />
         )}
-        <div className="mt-6 flex flex-wrap justify-end gap-2 sm:mt-8">
-          <DialogClose asChild>
-            <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>{messages.flash.close}</Button>
-          </DialogClose>
-          {supported && state.phase !== "success" && (
-            <Button type="button" className="min-h-11" disabled={busy || !version} onClick={() => void start()}>
-              {state.phase === "error" ? messages.flash.retry : pico ? messages.flash.picoChoose : messages.flash.choose}
-            </Button>
-          )}
-        </div>
+        <footer className="mt-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 sm:mt-8">
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium">
+                  <input type="checkbox" className="size-4 accent-[var(--action)]" checked={eraseAll}
+                    disabled={busy || state.phase === "success"} onChange={event => setEraseAll(event.currentTarget.checked)} />
+                  {messages.flash.eraseFlash}
+                </label>
+              </TooltipTrigger>
+              <TooltipContent align="start">{messages.flash.eraseFlashWarning}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+          <div className="ml-auto flex flex-wrap justify-end gap-2">
+            <DialogClose asChild>
+              <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>{messages.flash.close}</Button>
+            </DialogClose>
+            {supported && state.phase !== "success" && (
+              <Button type="button" className="min-h-11" disabled={busy || !version} onClick={() => void start()}>
+                {state.phase === "error" ? messages.flash.retry : pico ? messages.flash.picoChoose : messages.flash.choose}
+              </Button>
+            )}
+          </div>
+        </footer>
       </DialogContent>
     </Dialog>
   );

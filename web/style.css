@@ -166,6 +166,21 @@ button:not(:disabled) { cursor: pointer; }
   inline-size: 100%;
 }
 
+@media (max-width: 30rem) {
+  .connection-tabs [data-slot="tabs-trigger"] {
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12px;
+    line-height: 14px;
+    text-align: center;
+  }
+  .connection-tabs [data-slot="tabs-trigger"] svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+}
+
 .connection-panel {
   display: grid;
   justify-items: center;
