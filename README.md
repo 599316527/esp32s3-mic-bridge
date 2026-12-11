@@ -87,6 +87,9 @@ The Mac keeps its existing network; firmware does not enable Wi-Fi.
 
 Open the **Offline** tab and connect your device. Choose playlist files or add
 files for this download only, then select the output sample rate and channel count.
+Turn on **Compress** to store lossy Opus at 32 kbps for mono or 64 kbps for
+stereo. Compression requires firmware v0.2.14 or newer on ESP32-S3 or Pico and
+a browser with WebCodecs Opus encoding support. Leave it off for PCM16 replay.
 Use **Append** to keep existing audio. Turn it off to replace all saved audio.
 If only part of the last file fits, MicBridge saves that part.
 Replacing stored audio requires firmware v0.2.13 or newer.

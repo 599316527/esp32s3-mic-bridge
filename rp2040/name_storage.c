@@ -7,6 +7,7 @@
 #include "hardware/flash.h"
 #include "hardware/regs/addressmap.h"
 #include "hardware/sync.h"
+#include "pico/multicore.h"
 
 #define NAME_STORAGE_ADDRESS (XIP_BASE + NAME_STORAGE_OFFSET)
 #define LEGACY_RECORD_MAGIC UINT32_C(0x4d424e31)
@@ -89,10 +90,12 @@ static bool store_record(const name_record_t *current, const void *suffix, size_
     next.record.format = format;
     next.record.checksum = checksum(&next.record, offsetof(name_record_t, checksum));
     // Keep the previous record in the other sector until the new page is verified.
+    multicore_lockout_start_blocking();
     const uint32_t irq = save_and_disable_interrupts();
     flash_range_erase(offset, FLASH_SECTOR_SIZE);
     flash_range_program(offset, next.page, sizeof(next.page));
     restore_interrupts(irq);
+    multicore_lockout_end_blocking();
     const name_record_t *written = (const name_record_t *)(XIP_BASE + offset);
     return memcmp(written, next.page, sizeof(next.page)) == 0;
 }

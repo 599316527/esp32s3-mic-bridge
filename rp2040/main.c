@@ -10,6 +10,8 @@
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
 #include "name_storage.h"
+#include "offline_opus.h"
+#include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #include "tusb.h"
@@ -17,7 +19,7 @@
 
 #define MIC_QUEUE_PACKETS 8u
 
-static uint8_t audio_buffer[208 * 1024];
+static _Alignas(8) uint8_t audio_buffer[208 * 1024];
 static stream_core_t stream;
 static device_identity_t identity;
 static uint8_t mic_packets[MIC_QUEUE_PACKETS][AUDIO_MAX_PACKET_BYTES];
@@ -322,6 +324,7 @@ int main(void)
              serial_id[0], serial_id[1], serial_id[2], serial_id[3], serial_id[4], serial_id[5]);
     device_identity_format_names(&identity);
     stream_core_init(&stream, audio_buffer, sizeof(audio_buffer));
+    if (!offline_opus_init(audio_buffer, sizeof(audio_buffer))) panic("Opus initialization failed");
     offline_audio_init(offline_board_flash());
     offline_selected = offline_audio_format() != 0;
     configured_format = pico_format_load();
@@ -354,7 +357,9 @@ int main(void)
         const uint64_t now = time_us_64();
         if (usb_online && now - last_usb_activity > 90000000) audio_stream_set_connected(AUDIO_SOURCE_USB, false);
         if (now >= next_button_sample) {
+            multicore_lockout_start_blocking();
             const bool pressed = bootsel_pressed();
+            multicore_lockout_end_blocking();
             if (pressed == button_sample && pressed != button_down) {
                 button_down = pressed;
                 if (!pressed) {

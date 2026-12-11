@@ -7,7 +7,7 @@ import { SAMPLE_RATE } from "./pcm";
 import type { AudioChannels, AudioFormat, ExpectedAudioFormat } from "./pcm";
 import { isDeviceSelectionCancelled, LocalizedError } from "./ui-error";
 import { chooseUsb, connectUsb, usbPayloadBytes } from "./usb";
-import { decodeStorage } from "./offline-transfer";
+import { decodeStorage, offlineOpusFlag } from "./offline-transfer";
 import type { OfflineDevice } from "./offline-transfer";
 
 const service = "83b90001-0c40-4b33-ae46-8a7b612bed12";
@@ -363,12 +363,12 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
     const offline: OfflineDevice | undefined = rawStorage?.byteLength === 20 && rawStorage.getUint32(0, true) > 0 ? {
       read: () => operation(async () => decodeStorage(await link.readStore())),
       readSegments: sector => operation(() => link.readStoreSegments(sector)),
-      command: (opcode, format, bytes) => operation(async () => {
+      command: (opcode, format, bytes, compressed) => operation(async () => {
         const command = new Uint8Array(format && bytes !== undefined ? 9 : 1);
         command[0] = opcode;
         if (format && bytes !== undefined) {
           const data = new DataView(command.buffer);
-          data.setUint32(1, format.channels << 16 | format.sampleRate, true);
+          data.setUint32(1, format.channels << 16 | format.sampleRate | (compressed ? offlineOpusFlag : 0), true);
           data.setUint32(5, bytes, true);
         }
         await link.writeStore(command);

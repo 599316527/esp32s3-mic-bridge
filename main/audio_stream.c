@@ -1,5 +1,6 @@
 #include "audio_stream.h"
 #include "audio_protocol.h"
+#include "offline_opus.h"
 #include "esp_timer.h"
 
 #include <stdatomic.h>
@@ -64,6 +65,7 @@ esp_err_t audio_stream_init(void)
         if (stream_core_valid_format(format)) atomic_store(&formats[source], format);
     }
     stream_core_set_format(&stream, audio_stream_format(selected_source));
+    offline_opus_init(NULL, 0);
     offline_audio_init(offline_board_flash());
     select_offline_format();
     return ESP_OK;

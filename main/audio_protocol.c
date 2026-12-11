@@ -88,15 +88,20 @@ void audio_protocol_store_status(audio_source_t source, uint8_t value[OFFLINE_ST
 
 size_t audio_protocol_store_segments(uint16_t sector, uint8_t value[OFFLINE_SEGMENTS_SIZE])
 {
-    uint32_t offset = (uint32_t)sector * OFFLINE_SECTOR;
+    const bool durations = sector & 0x8000u;
+    uint32_t offset = (uint32_t)(sector & 0x7fffu) * OFFLINE_SECTOR;
     size_t length = 0;
     audio_stream_lock();
     while (length < OFFLINE_SEGMENTS_SIZE) {
         const uint32_t size = offline_audio_segment_size(offset);
         if (!size) break;
         write32(value + length, size);
-        offset += size;
         length += sizeof(size);
+        if (durations) {
+            write32(value + length, offline_audio_segment_ms(offset));
+            length += sizeof(uint32_t);
+        }
+        offset += size;
     }
     audio_stream_unlock();
     return length;

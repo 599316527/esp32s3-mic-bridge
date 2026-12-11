@@ -6,13 +6,14 @@ import { LocalizedError } from "./ui-error";
 
 const flashStart = 0x10000000;
 const flashSector = 4096;
+const picoFlashBytes = 2 * 1024 * 1024;
 const uf2Block = 512;
 const uf2Payload = 256;
 const command = { exclusive: 0x01, reboot: 0x02, erase: 0x03, read: 0x84, write: 0x05, exitXip: 0x06 };
 
 export function decodePicoUf2(buffer: ArrayBuffer): Uint8Array<ArrayBuffer> {
   const count = buffer.byteLength / uf2Block;
-  if (!Number.isInteger(count) || count === 0 || count * uf2Payload > 2 * 1024 * 1024) {
+  if (!Number.isInteger(count) || count === 0 || count * uf2Payload > picoFlashBytes) {
     throw new LocalizedError(messages.flash.invalid);
   }
   const image = new Uint8Array(count * uf2Payload);
@@ -30,7 +31,7 @@ export function decodePicoUf2(buffer: ArrayBuffer): Uint8Array<ArrayBuffer> {
 }
 
 async function programPico(device: USBDevice, image: Uint8Array<ArrayBuffer>,
-  update: (progress: FlashProgress) => void, signal: AbortSignal): Promise<void> {
+  update: (progress: FlashProgress) => void, signal: AbortSignal, eraseAll: boolean): Promise<void> {
   update({ phase: "connecting" });
   await device.open();
   signal.throwIfAborted();
@@ -83,8 +84,18 @@ async function programPico(device: USBDevice, image: Uint8Array<ArrayBuffer>,
 
   await execute(command.exclusive, [2], 1);
   await execute(command.exitXip, [], 0);
-  update({ phase: "writing", percent: 0 });
-  await execute(command.erase, [flashStart, Math.ceil(image.byteLength / flashSector) * flashSector], 8);
+  if (eraseAll) {
+    update({ phase: "erasing" });
+    try {
+      await execute(command.erase, [flashStart, picoFlashBytes], 8);
+    } catch (error) {
+      throw new LocalizedError(messages.flash.eraseFailed, { cause: error });
+    }
+    update({ phase: "writing", percent: 0 });
+  } else {
+    update({ phase: "writing", percent: 0 });
+    await execute(command.erase, [flashStart, Math.ceil(image.byteLength / flashSector) * flashSector], 8);
+  }
   for (let offset = 0; offset < image.byteLength; offset += flashSector) {
     const chunk = image.subarray(offset, offset + flashSector);
     await execute(command.write, [flashStart + offset, chunk.byteLength], 8, chunk.byteLength, chunk);
@@ -102,7 +113,7 @@ async function programPico(device: USBDevice, image: Uint8Array<ArrayBuffer>,
 }
 
 export async function flashPicoFirmware(device: USBDevice, firmware: NonNullable<FirmwareVersions["pico"]>,
-  update: (progress: FlashProgress) => void): Promise<void> {
+  update: (progress: FlashProgress) => void, eraseAll = false): Promise<void> {
   if (device.vendorId !== picoBootDevice.vendorId || device.productId !== picoBootDevice.productId) {
     throw new LocalizedError(messages.flash.picoConnectFailed);
   }
@@ -120,7 +131,7 @@ export async function flashPicoFirmware(device: USBDevice, firmware: NonNullable
     throw new LocalizedError(messages.flash.versionChanged);
   }
   const image = decodePicoUf2(uf2);
-  const signal = AbortSignal.timeout(60000);
+  const signal = AbortSignal.timeout(eraseAll ? 120000 : 60000);
   const events = new AbortController();
   let connecting = true;
   const timeout = new Promise<never>((_, reject) => {
@@ -129,7 +140,7 @@ export async function flashPicoFirmware(device: USBDevice, firmware: NonNullable
   const running = programPico(device, image, progress => {
     connecting = progress.phase === "connecting";
     if (!signal.aborted) update(progress);
-  }, signal).finally(() => {
+  }, signal, eraseAll).finally(() => {
     if (device.opened) void device.close().catch(error => console.warn(error));
   });
   try {

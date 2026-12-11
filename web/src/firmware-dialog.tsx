@@ -1,5 +1,5 @@
 import { IconDeviceUsb } from "@tabler/icons-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "./components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "./components/ui/dialog";
 import { feedback } from "./feedback";
@@ -17,6 +17,8 @@ export function FirmwareButton({ disabled, versions }: {
   const [state, setState] = useState<FlashState>({ phase: "idle" });
   const [open, setOpen] = useState(false);
   const [board, setBoard] = useState<"esp32" | "pico">("esp32");
+  const [eraseAll, setEraseAll] = useState(false);
+  const eraseWarningId = useId();
   const pending = useRef(false);
   const serial = window.isSecureContext ? navigator.serial : undefined;
   const usb = window.isSecureContext ? navigator.usb : undefined;
@@ -34,9 +36,9 @@ export function FirmwareButton({ disabled, versions }: {
     let port: SerialPort | undefined;
     let device: USBDevice | undefined;
     let firmware: typeof import("./firmware") | undefined;
-    let writingStarted = false;
+    let modifyingFlash = false;
     const update = (progress: FlashProgress) => {
-      if (progress.phase === "writing" || progress.phase === "verifying") writingStarted = true;
+      if (progress.phase === "erasing" || progress.phase === "writing" || progress.phase === "verifying") modifyingFlash = true;
       setState(progress);
     };
     const preventClose = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -48,8 +50,8 @@ export function FirmwareButton({ disabled, versions }: {
       const moduleUrl = new URL("./firmware.js", import.meta.url);
       const module: typeof import("./firmware") = await import(moduleUrl.href);
       firmware = module;
-      if (device && versions.pico) await module.flashPicoFirmware(device, versions.pico, update);
-      if (port) await module.flashFirmware(port, versions.version, update);
+      if (device && versions.pico) await module.flashPicoFirmware(device, versions.pico, update, eraseAll);
+      if (port) await module.flashFirmware(port, versions.version, update, eraseAll);
       setState({ phase: "success" });
       feedback.toast("success", messages.flash.status.success);
     } catch (error) {
@@ -63,7 +65,7 @@ export function FirmwareButton({ disabled, versions }: {
           !port && !device ? (pico ? messages.flash.picoSelectionFailed : messages.flash.portSelectionFailed) :
           !firmware ? messages.flash.moduleLoadFailed : messages.flash.writeFailed;
         setState({ phase: "error" });
-        if (writingStarted) {
+        if (modifyingFlash) {
           feedback.alert({
             title: messages.flash.failed,
             message,
@@ -82,7 +84,10 @@ export function FirmwareButton({ disabled, versions }: {
   return (
     <Dialog open={open} onOpenChange={next => {
       if (pending.current) return;
-      if (next) setState({ phase: "idle" });
+      if (next) {
+        setState({ phase: "idle" });
+        setEraseAll(false);
+      }
       setOpen(next);
     }}>
       <DialogTrigger asChild>
@@ -108,6 +113,7 @@ export function FirmwareButton({ disabled, versions }: {
             value={board} disabled={busy} onChange={event => {
           setBoard(event.currentTarget.value === "pico" ? "pico" : "esp32");
           setState({ phase: "idle" });
+          setEraseAll(false);
         }}>
             <option value="esp32">{messages.flash.esp32BoardOption}</option>
             <option value="pico">{messages.flash.picoBoardOption}</option>
@@ -120,6 +126,15 @@ export function FirmwareButton({ disabled, versions }: {
             </DialogDescription>
             {!pico && <img className="connection-illustration mx-auto mt-6 block sm:mt-8" src="/illustrations/firmware-flash.webp"
               width="2172" height="724" alt={messages.flash.illustrationAlt} />}
+        </div>
+        <div className="mt-5">
+          <label className="inline-flex items-center gap-2 text-sm font-medium">
+            <input type="checkbox" className="size-4 accent-[var(--action)]" checked={eraseAll}
+              disabled={busy || state.phase === "success"} aria-describedby={eraseAll ? eraseWarningId : undefined}
+              onChange={event => setEraseAll(event.currentTarget.checked)} />
+            {messages.flash.eraseFlash}
+          </label>
+          {eraseAll && <p id={eraseWarningId} className="mt-1 ml-6 text-sm text-muted-foreground">{messages.flash.eraseFlashWarning}</p>}
         </div>
         <p className="text-sm not-empty:mt-2" role="status">
           {state.phase === "error" || state.phase === "success" ? "" : state.phase === "selecting" && pico ? messages.flash.picoSelecting :

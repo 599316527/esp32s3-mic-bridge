@@ -11,7 +11,8 @@ import { feedback } from "./feedback";
 import { FileName } from "./file-name";
 import { formatDuration } from "./format";
 import { messages } from "./i18n";
-import { fitAudio, overwriteFirmwareVersion } from "./offline-transfer";
+import { opusBytes, opusSeconds, supportsOfflineOpus } from "./offline-opus";
+import { compressionFirmwareVersion, fitAudio, overwriteFirmwareVersion } from "./offline-transfer";
 import { readAudioDuration } from "./pcm";
 import type { AudioFormat } from "./pcm";
 import { player } from "./player";
@@ -20,13 +21,14 @@ import { localizedMessage } from "./ui-error";
 
 const selectClass = "h-8 rounded-md border border-input bg-background px-1.5 text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 sm:px-2";
 
-function planTracks(tracks: readonly Track[], selected: ReadonlySet<string>, available: number, format: AudioFormat) {
+function planTracks(tracks: readonly Track[], selected: ReadonlySet<string>, available: number, format: AudioFormat, compressed: boolean) {
   const planned = new Map<string, { track: Track; bytes: number; partial: boolean }>();
   let allocated = 0;
   for (const track of tracks) {
     if (!selected.has(track.id) || !track.duration) continue;
-    const bytes = Math.round(track.duration * format.sampleRate) * format.channels * 2;
-    const fit = fitAudio(bytes, available - allocated, format);
+    const bytes = compressed ? opusBytes(track.duration, format.channels) :
+      Math.round(track.duration * format.sampleRate) * format.channels * 2;
+    const fit = fitAudio(bytes, available - allocated, format, compressed);
     if (!fit.payload) break;
     planned.set(track.id, { track, bytes: fit.allocated, partial: fit.payload < bytes });
     allocated += fit.allocated;
@@ -45,6 +47,8 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [format, setFormat] = useState<AudioFormat>({ sampleRate: 16000, channels: 1 });
   const [append, setAppend] = useState(true);
+  const [compress, setCompress] = useState(false);
+  const [opusSupported, setOpusSupported] = useState<boolean>();
   const [fullTooltipOpen, setFullTooltipOpen] = useState(false);
   const [storage, setStorage] = useState<Storage>();
   const [reading, setReading] = useState(true);
@@ -52,22 +56,36 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
   const [transfer, setTransfer] = useState<Transfer>();
   const filesId = useId();
   const appendId = useId();
+  const compressId = useId();
   const appendTooltipId = `${appendId}-full`;
   const picker = useRef<HTMLInputElement>(null);
   const hasShownFullTooltip = useRef(false);
   const ready = device.state === "online" && device.supportsStorage;
   const canOverwrite = !!device.firmwareVersion &&
     device.firmwareVersion.localeCompare(overwriteFirmwareVersion, "en", { numeric: true }) >= 0;
+  const canCompress = !!device.firmwareVersion &&
+    device.firmwareVersion.localeCompare(compressionFirmwareVersion, "en", { numeric: true }) >= 0;
+  const compressionHint = !canCompress ? labels.compressionFirmware(compressionFirmwareVersion) :
+    opusSupported === false ? labels.compressionBrowser : "";
+  const compressed = compress && canCompress && opusSupported === true;
   const overwriteUnavailable = ready && !append && !canOverwrite;
   const capacity = storage?.capacity ?? 0;
   const baseUsed = append ? storage?.used ?? 0 : 0;
   const available = capacity - baseUsed;
-  const plan = planTracks(files, selected, available, format);
+  const plan = planTracks(files, selected, available, format, compressed);
   const writing = transfer !== undefined;
   const appendFull = append && ready && !reading && !writing && capacity > 0 && available === 0;
   const showFullTooltip = appendFull && fullTooltipOpen;
   const busy = !ready || reading || adding || writing || controlling;
-  const canAdd = !busy && !!fitAudio(Infinity, available - plan.allocated, format).payload;
+  const canAdd = !busy && !!fitAudio(Infinity, available - plan.allocated, format, compressed).payload;
+
+  useEffect(() => {
+    let current = true;
+    void Promise.all([supportsOfflineOpus(1), supportsOfflineOpus(2)]).then(results => {
+      if (current) setOpusSupported(results.every(Boolean));
+    });
+    return () => { current = false; };
+  }, []);
 
   useEffect(() => {
     if (!appendFull) {
@@ -102,8 +120,8 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
     return () => { current = false; };
   }, [device.id, device.state, ready, labels.spaceFailed, labels.unavailable]);
 
-  const applySelection = (next: ReadonlySet<string>, source = files, bytes = available, audioFormat = format) => {
-    setSelected(new Set(planTracks(source, next, bytes, audioFormat).planned.keys()));
+  const applySelection = (next: ReadonlySet<string>, source = files, bytes = available, audioFormat = format, useOpus = compressed) => {
+    setSelected(new Set(planTracks(source, next, bytes, audioFormat, useOpus).planned.keys()));
   };
 
   function changeFormat(next: AudioFormat): void {
@@ -135,24 +153,25 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
     const stored = append ? storage.segments : [];
     const pending = queued.map(track => track.bytes);
     const segments = [...stored];
+    const storedDuration = append ? storage.duration : 0;
     let committed = baseUsed;
     let overwriteStarted = false;
     setTransfer({ stored, queued: pending, used: baseUsed, progress: 0 });
     try {
-      await player.downloadToDevice(device.id, queued.map(({ track }) => track.file), format, (space, staged, completed) => {
+      await player.downloadToDevice(device.id, queued.map(({ track }) => track.file), format, (space, staged, completed, duration) => {
         if (!append) overwriteStarted = true;
         if (space.used > committed) {
           segments.push(space.used - committed);
           committed = space.used;
         }
-        setStorage({ ...space, segments: [...segments] });
+        setStorage({ ...space, segments: [...segments], duration: storedDuration === undefined ? undefined : storedDuration + duration });
         setTransfer({ stored, queued: pending, used: space.used, progress: space.used - baseUsed + staged });
         setSelected(current => {
           const next = new Set(current);
           for (const { track } of queued.slice(0, completed)) next.delete(track.id);
           return next;
         });
-      }, !append);
+      }, !append, compressed);
       feedback.toast("success", labels.done);
     } catch (error) {
       const message = localizedMessage(error, labels.failed);
@@ -178,7 +197,13 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
   const pendingBytes = pending.reduce((total, size) => total + size, 0);
   let pendingStart = 0;
   const percent = (bytes: number) => `${Math.min(100, 100 * bytes / (capacity || 1))}%`;
-  const time = (bytes: number) => formatDuration(bytes / (format.sampleRate * format.channels * 2)).padStart(5, "0");
+  const time = (bytes: number) => formatDuration(compressed ? opusSeconds(bytes, format.channels) :
+    bytes / (format.sampleRate * format.channels * 2)).padStart(5, "0");
+  const compressionSwitch = <Switch id={compressId} checked={compressed} disabled={busy || !canCompress || !opusSupported}
+    onCheckedChange={checked => {
+      applySelection(selected, files, available, format, checked);
+      setCompress(checked);
+    }} />;
   const startButton = (
     <Button type="button" disabled={busy || overwriteUnavailable || !plan.planned.size}
       onClick={() => void download()}>
@@ -235,7 +260,7 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
               </Tooltip>
             </TooltipProvider>
           </label>
-          <div className="inline-flex items-center gap-2 text-sm" role="group" aria-label={labels.offlinePlayback}>
+          <div className="inline-flex flex-wrap items-center gap-2 text-sm" role="group" aria-label={labels.offlinePlayback}>
             <span className="font-medium">{labels.offlinePlayback}</span>
             <select aria-label={messages.deviceSampleRate.label} className={selectClass} value={format.sampleRate}
               disabled={busy} onChange={event => changeFormat({ ...format, sampleRate: Number(event.target.value) })}>
@@ -246,6 +271,22 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
               <option value={1}>{messages.deviceChannels.mono}</option>
               <option value={2}>{messages.deviceChannels.stereo}</option>
             </select>
+            <label htmlFor={compressId} className="inline-flex shrink-0 cursor-pointer items-center gap-2 font-medium">
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild><span tabIndex={0}>{labels.compression}</span></TooltipTrigger>
+                  <TooltipContent>{labels.compressionCodec}</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+              {compressionHint ? (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild><span tabIndex={0} className="inline-flex">{compressionSwitch}</span></TooltipTrigger>
+                    <TooltipContent>{compressionHint}</TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              ) : compressionSwitch}
+            </label>
           </div>
           <div className="min-w-0 grow basis-40">
             <div className="flex h-3 overflow-hidden rounded-full bg-muted" role={writing ? "progressbar" : undefined}
@@ -261,8 +302,9 @@ export function OfflinePage({ device, tracks, brand, controls, controlling }: {
               })}
             </div>
             <div className="mt-1 flex flex-wrap justify-between gap-x-3 text-xs tabular-nums text-muted-foreground">
-              <span>{labels.used} {time(shownUsed)}</span>
-              <span>{labels.free} {time(fitAudio(Infinity, capacity - shownUsed, format).payload)}</span>
+              <span>{labels.used} {storage?.duration !== undefined ? formatDuration(append || transfer ? storage.duration : 0).padStart(5, "0") :
+                time(shownUsed)}</span>
+              <span>{labels.free} {time(fitAudio(Infinity, capacity - shownUsed, format, compressed).payload)}</span>
             </div>
           </div>
         </div>

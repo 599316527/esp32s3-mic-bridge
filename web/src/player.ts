@@ -6,7 +6,7 @@ import { messages } from "./i18n";
 import { notifyStreamDisconnected } from "./notifications";
 import type { AudioFormat } from "./pcm";
 import { readAudioDuration } from "./pcm";
-import { downloadAudio, readStorageSegments } from "./offline-transfer";
+import { compressionFirmwareVersion, downloadAudio, readStorageSegments } from "./offline-transfer";
 import { readPlaylist, writePlaylist } from "./playlist-storage";
 import type { SavedTrack } from "./playlist-storage";
 import { readPreferences, savePreferences } from "./preferences";
@@ -248,14 +248,17 @@ export const player = {
   renameDevice: devices.rename,
   restartDevice: devices.restart,
   async readDeviceStorage(id: string) {
-    const storage = devices.connection(id)?.offline;
+    const link = devices.connection(id);
+    const storage = link?.offline;
     if (!storage) throw new LocalizedError(messages.deviceDownload.unavailable);
     const status = await storage.read();
-    const segments = await readStorageSegments(storage, status.used);
-    return { ...status, segments };
+    const version = link.firmwareVersion;
+    const details = await readStorageSegments(storage, status.used,
+      !!version && version.localeCompare(compressionFirmwareVersion, "en", { numeric: true }) >= 0);
+    return { ...status, ...details };
   },
   async downloadToDevice(id: string, files: readonly File[], format: AudioFormat,
-    update: Parameters<typeof downloadAudio>[3], overwrite: boolean): Promise<void> {
+    update: Parameters<typeof downloadAudio>[3], overwrite: boolean, compressed: boolean): Promise<void> {
     if (state.controlling || active?.started()) throw new LocalizedError(messages.deviceDownload.busy);
     const link = devices.connection(id);
     if (!link?.offline) throw new LocalizedError(messages.deviceDownload.unavailable);
@@ -263,7 +266,7 @@ export const player = {
     clearTrack("idle");
     try {
       await stopDevice(link);
-      await downloadAudio(link.offline, files, format, update, overwrite);
+      await downloadAudio(link.offline, files, format, update, overwrite, compressed);
     } finally {
       publish({ controlling: false });
       preloadFirst();

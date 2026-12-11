@@ -10,6 +10,7 @@ if(NOT PICO_PLATFORM STREQUAL "rp2040")
 endif()
 
 pico_sdk_init()
+include(../cmake/opus.cmake)
 
 add_executable(micbridge_rp2040
     main.c
@@ -19,6 +20,7 @@ add_executable(micbridge_rp2040
     ../main/stream_core.c
     ../main/audio_protocol.c
     ../main/offline_audio.c
+    ../main/offline_opus.c
     ../main/usb_descriptors.c
     ../main/usb_audio_link.c
 )
@@ -29,5 +31,6 @@ target_compile_definitions(micbridge_rp2040 PRIVATE
     MICBRIDGE_FIRMWARE_VERSION="${PROJECT_VERSION}"
 )
 target_include_directories(micbridge_rp2040 PRIVATE . ../main)
-target_link_libraries(micbridge_rp2040 PRIVATE pico_stdlib pico_unique_id hardware_flash hardware_watchdog tinyusb_device)
+target_link_libraries(micbridge_rp2040 PRIVATE pico_stdlib pico_unique_id hardware_flash hardware_watchdog
+    tinyusb_device pico_multicore opus)
 pico_add_extra_outputs(micbridge_rp2040)

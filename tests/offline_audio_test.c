@@ -3,8 +3,22 @@
 #include <string.h>
 
 #include "offline_audio.h"
+#include "offline_opus.h"
 
 static uint8_t flash[OFFLINE_SECTOR * 3];
+static uint8_t decoded[2][OFFLINE_OPUS_FRAME * 4];
+
+bool offline_opus_supported(void) { return true; }
+bool offline_opus_ready(void) { return true; }
+void offline_opus_wait(void) {}
+const uint8_t *offline_opus_samples(unsigned slot) { return decoded[slot]; }
+
+void offline_opus_decode(const uint8_t *packet, uint32_t format, unsigned slot, bool reset)
+{
+    const size_t frame_bytes = AUDIO_FORMAT_RATE(format) / 50u * AUDIO_FORMAT_CHANNELS(format) * 2u;
+    assert(reset == (packet[0] == 7));
+    memset(decoded[slot], packet[0], frame_bytes);
+}
 
 static bool erase(uint32_t offset)
 {
@@ -107,5 +121,30 @@ int main(void)
     assert(offline_audio_begin(mono, sizeof(first), true) == STREAM_OK);
     reopen();
     assert(offline_audio_status().used == 0);
-    puts("offline_audio: persistence, aborted write, capacity, pause, format switch, loop, and overwrite passed");
+
+    uint8_t opus[OFFLINE_OPUS_HEADER + 2 * OFFLINE_OPUS_PACKET(2)] = {0x38, 1, 0, 0, 0xb0, 4};
+    opus[OFFLINE_OPUS_HEADER] = 7;
+    opus[OFFLINE_OPUS_HEADER + OFFLINE_OPUS_PACKET(2)] = 9;
+    assert(offline_audio_begin(stereo | OFFLINE_FORMAT_OPUS, sizeof(opus) - 1, false) == STREAM_INVALID);
+    write_samples(stereo | OFFLINE_FORMAT_OPUS, opus, sizeof(opus));
+    write_samples(mono, first, sizeof(first));
+    reopen();
+    assert(offline_audio_segment_ms(0) == 25);
+    assert(offline_audio_format() == stereo);
+    assert(offline_audio_toggle());
+    offline_audio_render(stereo, packet, sizeof(packet));
+    assert(!memcmp(packet, (uint8_t[4]){0}, sizeof(packet)));
+    uint8_t playback[1200 * 4];
+    offline_audio_render(stereo, playback, (960 - 312) * 4);
+    assert(offline_audio_toggle() == false);
+    assert(offline_audio_toggle());
+    offline_audio_render(stereo, playback + (960 - 312) * 4, (1200 - 960 + 312) * 4);
+    for (size_t i = 0; i < sizeof(playback); ++i) {
+        assert(playback[i] == (i < (960 - 312) * 4 ? 7 : 9));
+    }
+    assert(offline_audio_format() == mono);
+    offline_audio_render(mono, packet, sizeof(packet));
+    assert(!memcmp(first, packet, sizeof(packet)));
+    assert(offline_audio_format() == stereo);
+    puts("offline_audio: persistence, aborted write, capacity, pause, format switch, loop, overwrite, and Opus playback passed");
 }

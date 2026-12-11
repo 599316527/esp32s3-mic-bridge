@@ -30,10 +30,11 @@ async function restartBoard(transport: Transport): Promise<void> {
 }
 
 export type FlashProgress =
-  | { readonly phase: "connecting" | "verifying" }
+  | { readonly phase: "connecting" | "erasing" | "verifying" }
   | { readonly phase: "writing"; readonly percent: number };
 
-export async function flashFirmware(port: SerialPort, expectedVersion: string, update: (state: FlashProgress) => void): Promise<void> {
+export async function flashFirmware(port: SerialPort, expectedVersion: string,
+  update: (state: FlashProgress) => void, eraseAll = false): Promise<void> {
   const signal = AbortSignal.timeout(60000);
   let manifest: unknown;
   try {
@@ -75,13 +76,14 @@ export async function flashFirmware(port: SerialPort, expectedVersion: string, u
       await restartBoard(transport);
       throw new FirmwareError(messages.flash.wrongBoard);
     }
-    update({ phase: "writing", percent: 0 });
+    if (eraseAll && !loader.IS_STUB) throw new FirmwareError(messages.flash.eraseFailed);
+    update(eraseAll ? { phase: "erasing" } : { phase: "writing", percent: 0 });
     await loader.writeFlash({
       fileArray,
       flashSize: firmware.flash_size,
       flashMode: firmware.flash_mode,
       flashFreq: firmware.flash_freq,
-      eraseAll: false,
+      eraseAll,
       compress: true,
       calculateMD5Hash: data => bytesToHex(md5(data)),
       reportProgress(fileIndex, written, total) {
