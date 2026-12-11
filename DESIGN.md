@@ -9,9 +9,17 @@ works without an internet connection.
 Layout: the document scrolls with the playlist and the playback banner sticks to the top. The banner groups brand and add, transport, then device and settings. Its groups wrap at phone widths. There is no inner playlist scroller.
 
 Layout: the homepage centers the brand, short introduction, and Bluetooth and USB tabs.
-Each tab centers its own connection illustration above its connect action. The top-right
+The help accordion has an additional 24px top margin, keeping at least 48px
+between it and the connection content even when its sections are expanded.
+Each tab centers its own route preview above its connect action. The top-right
 Help button opens a drawer on the right with its own scroll area and a visible close button.
 The footer contains the flash action and latest firmware version.
+Layout: the Bluetooth panel keeps its original 520px route illustration. A
+44px Tabler ArrowsDiagonal button sits 8px from its top-right corner and opens
+the existing shadcn Dialog. The dialog is at most 1280px wide, fitting viewport
+width and height with page gutters and 12px inner padding. It has a 44px close
+row, then a 16:9 transparent movie and 76px of playback controls. The frame has
+no internal scrolling. The modal owns focus and locks page scroll while open.
 The playlist banner shows the connected device's microphone sample rate, channel count, and firmware version, with an upgrade icon when needed.
 
 ## Tokens
@@ -41,10 +49,28 @@ The Help drawer explains the hardware, illustrates the replay testing use case,
 and lists the setup steps, including which port to use. The homepage starts on
 Bluetooth and uses two tabs to select Bluetooth or USB.
 Each tab shows the audio route and its own connect action.
+The illustration is one native button, including the visual expand control,
+with a 28px icon, 4px padding and 60% opacity at rest. Hovering anywhere on the
+illustration or focusing it by keyboard makes the control fully opaque.
+The Bluetooth route illustration opens the MicBridge three-step animation on
+request. The dialog has an accessible hidden title and a visible close icon.
+Its movie background is transparent, projected shadows are disabled, and the top-left brand
+is omitted. Play/Pause and the draggable range stay visible without a time
+readout. Play once, stop at 30.68 seconds, and show a Replay button at the
+movie's top-right; replay starts from zero. The language follows the web app.
+Close, Escape (including inside the frame), or backdrop click removes the
+frame and returns focus to the expand button. Reopening starts a fresh demo.
+Dialog camera targets keep the entire phone, laptop, board and cable inside
+the frame during all three steps, including the MacBook camera view. The
+29-degree field of view makes devices about 25% larger than the earlier export.
+The movie is exported to web/demo as bundled local JavaScript and HTML; the
+web build copies these assets to dist/demo. No preview server or CDN is used.
+Exported HTML and script URLs carry a content-derived version so an updated
+movie does not reuse cached animation code.
 Successful connection opens the playlist. The playlist stays open if
 the device disconnects. Reconnect from the device button in the banner.
-The connection and empty playlist screens each place a transparent spot
-illustration above their primary action.
+The USB connection and empty playlist screens place a transparent spot
+illustration above their primary action; Bluetooth uses the local demo.
 The list supports adding files and reordering by keyboard or drag handle. The
 current track shows a waveform and a readout of played, loaded and total time
 during preload and playback. Stop retains the playlist.
@@ -53,7 +79,11 @@ during preload and playback. Stop retains the playlist.
 
 | State | Visible result | Next action | Requests |
 |---|---|---|---|
-| Initial | Bluetooth tab with its audio route and connect action | Choose a connection mode | None |
+| Initial | Bluetooth route illustration, expand icon and connect action | Expand demo or connect | None |
+| Demo dialog playing | Transparent setup animation and Pause/range controls | Pause, seek or close | Load local demo assets |
+| Demo dialog paused | Frozen setup frame and Play/range controls | Play, seek or close | None |
+| Demo timeline full | Frozen final scene, full range and top-right Replay | Replay, seek or close | None |
+| Demo dialog closed | Original illustration, focus on expand | Expand demo or connect | Frame unloaded |
 | USB tab selected | USB audio route and connect action | Connect to MicBridge | None |
 | Connecting | Selected tab's action indicates progress | Wait or cancel in the browser chooser | Open the selected device and read status |
 | Connection failed | Error below the selected tab | Retry or choose another tab | No background reconnect |
@@ -92,3 +122,14 @@ far below the playlist.
 Accessibility constraints: WCAG 2.2 AA text and control contrast, visible keyboard
 focus, 44px touch controls, logical reading order, system dark mode, and reflow
 without horizontal scrolling. No accessibility debt is accepted by this brief.
+
+Demo dialog verification: `build/micbridge-intro/web-dialog/` contains zh/en,
+light/dark, desktop 1440px and phone 390px captures. Browser checks cover the
+original illustration and ArrowsDiagonal button, same-origin bundled assets,
+locale, pause/resume, mouse dragging, keyboard seeking, automatic completion
+and replay. Alpha samples verify the background and former wordmark region are
+transparent; device bounds are sampled every 0.2 seconds with a 2% frame margin.
+The modal fits each viewport, and its frame has no internal scrollbars. Its
+hidden title, named controls and 44px targets remain accessible. Escape from
+inside the iframe closes the modal, unloads it, and returns focus to expand;
+the close button and backdrop also work. Build/type check and 14 web tests pass.

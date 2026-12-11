@@ -19,10 +19,14 @@ static const char *TAG = "ble_audio";
 static uint8_t address_type;
 static stream_result_t last_result;
 static struct ble_npl_callout link_timer;
+static struct ble_npl_callout audio_ack_timer;
 static uint16_t link_handle;
+static uint16_t audio_ack_handle;
+static bool audio_ack_subscribed;
 static unsigned link_step;
 
 #define LINK_TUNING_STEP_MS 250u
+#define AUDIO_ACK_INTERVAL_MS 15u
 #define AUDIO_UUID(id) BLE_UUID128_INIT(0x12, 0xed, 0x2b, 0x61, 0x7b, 0x8a, \
     0x46, 0xae, 0x33, 0x4b, 0x40, 0x0c, id, 0x00, 0xb9, 0x83)
 static const ble_uuid128_t service_uuid = AUDIO_UUID(1);
@@ -33,6 +37,57 @@ static const ble_uuid128_t version_uuid = AUDIO_UUID(5);
 static const ble_uuid128_t name_uuid = AUDIO_UUID(6);
 static const ble_uuid128_t restart_uuid = AUDIO_UUID(7);
 static const ble_uuid128_t stream_request_uuid = AUDIO_UUID(8);
+static const ble_uuid128_t profile_uuid = AUDIO_UUID(9);
+static const ble_uuid128_t audio_ack_uuid = AUDIO_UUID(10);
+static const ble_uuid128_t audio_channels_uuid = AUDIO_UUID(11);
+static const ble_uuid128_t store_uuid = AUDIO_UUID(12);
+static const ble_uuid128_t store_segments_uuid = AUDIO_UUID(13);
+
+static int access_store_segments(uint16_t connection, uint16_t handle,
+                                 struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    static uint16_t sector;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t value[OFFLINE_SEGMENTS_SIZE];
+        const size_t length = audio_protocol_store_segments(sector, value);
+        return os_mbuf_append(ctxt->om, value, length) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    uint8_t offset[2];
+    uint16_t length;
+    if (ble_hs_mbuf_to_flat(ctxt->om, offset, sizeof(offset), &length) != 0 || length != sizeof(offset)) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    sector = offset[0] | (uint16_t)offset[1] << 8;
+    return 0;
+}
+
+static int access_store(uint16_t connection, uint16_t handle,
+                        struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    uint8_t value[512];
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        audio_protocol_store_status(AUDIO_SOURCE_BLE, value);
+        return os_mbuf_append(ctxt->om, value, OFFLINE_STATUS_SIZE) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    uint16_t length;
+    if (ble_hs_mbuf_to_flat(ctxt->om, value, sizeof(value), &length) != 0 || !length) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    if (value[0] == OFFLINE_DATA) {
+        if (length <= 5) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        const stream_result_t result = audio_protocol_store_data(AUDIO_SOURCE_BLE,
+            audio_protocol_read32(value + 1), value + 5, length - 5);
+        return result == STREAM_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
+    }
+    audio_protocol_store_command(AUDIO_SOURCE_BLE, value, length);
+    return 0;
+}
 
 static int access_stream_request(uint16_t connection, uint16_t handle,
                                  struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -91,16 +146,43 @@ static int access_version(uint16_t connection, uint16_t handle,
            0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
+static void encode_status(uint16_t connection, uint8_t value[AUDIO_STATUS_SIZE])
+{
+    const uint16_t mtu = ble_att_mtu(connection);
+    const bool mtu_ready = mtu > BLE_ATT_MTU_DFLT || link_step >= 3;
+    const bool ready = mtu_ready && usb_microphone_source_ready(AUDIO_SOURCE_BLE);
+    audio_protocol_status(value, last_result, mtu, ready, AUDIO_SOURCE_BLE);
+}
+
+static void notify_audio_ack(struct ble_npl_event *event)
+{
+    (void)event;
+    if (!audio_ack_subscribed || ble_att_mtu(link_handle) < AUDIO_STATUS_SIZE + 3) return;
+    uint8_t value[AUDIO_STATUS_SIZE];
+    encode_status(link_handle, value);
+    struct os_mbuf *packet = ble_hs_mbuf_from_flat(value, sizeof(value));
+    if (packet) ble_gatts_notify_custom(link_handle, audio_ack_handle, packet);
+}
+
 static int access_status(uint16_t connection, uint16_t handle,
                          struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)handle;
     (void)arg;
     uint8_t value[AUDIO_STATUS_SIZE];
-    const uint16_t mtu = ble_att_mtu(connection);
-    const bool mtu_ready = mtu > BLE_ATT_MTU_DFLT || link_step >= 3;
-    const bool ready = mtu_ready && usb_microphone_rate() == AUDIO_SAMPLE_RATE;
-    audio_protocol_status(value, last_result, mtu, ready, AUDIO_SOURCE_BLE);
+    encode_status(connection, value);
+    return os_mbuf_append(ctxt->om, value, sizeof(value)) == 0 ?
+           0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
+static int access_profile(uint16_t connection, uint16_t handle,
+                          struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    uint8_t value[AUDIO_PROFILE_SIZE];
+    audio_protocol_profile(value, AUDIO_SOURCE_BLE);
     return os_mbuf_append(ctxt->om, value, sizeof(value)) == 0 ?
            0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
@@ -124,7 +206,21 @@ static int access_write(uint16_t connection, uint16_t handle,
         result = audio_stream_command(AUDIO_SOURCE_BLE, value[0], audio_protocol_read32(value + 1));
     }
     last_result = result;
+    if (arg == &data_uuid && audio_ack_subscribed && !ble_npl_callout_is_active(&audio_ack_timer)) {
+        ble_npl_callout_reset(&audio_ack_timer, ble_npl_time_ms_to_ticks32(AUDIO_ACK_INTERVAL_MS));
+    }
     return result == STREAM_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
+}
+
+static int access_channels(uint16_t connection, uint16_t handle,
+                           struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)connection;
+    (void)handle;
+    (void)arg;
+    const uint8_t channels = AUDIO_FORMAT_CHANNELS(audio_stream_format(AUDIO_SOURCE_BLE));
+    return os_mbuf_append(ctxt->om, &channels, sizeof(channels)) == 0 ?
+           0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
 static const struct ble_gatt_svc_def services[] = {{
@@ -151,6 +247,21 @@ static const struct ble_gatt_svc_def services[] = {{
     }, {
         .uuid = &stream_request_uuid.u, .access_cb = access_stream_request,
         .flags = BLE_GATT_CHR_F_READ,
+    }, {
+        .uuid = &profile_uuid.u, .access_cb = access_profile,
+        .flags = BLE_GATT_CHR_F_READ,
+    }, {
+        .uuid = &audio_ack_uuid.u, .access_cb = access_status,
+        .val_handle = &audio_ack_handle, .flags = BLE_GATT_CHR_F_NOTIFY,
+    }, {
+        .uuid = &audio_channels_uuid.u, .access_cb = access_channels,
+        .flags = BLE_GATT_CHR_F_READ,
+    }, {
+        .uuid = &store_uuid.u, .access_cb = access_store,
+        .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE,
+    }, {
+        .uuid = &store_segments_uuid.u, .access_cb = access_store_segments,
+        .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE,
     }, {0}},
 }, {0}};
 
@@ -200,10 +311,21 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "disconnected reason=%d", event->disconnect.reason);
         audio_stream_set_connected(AUDIO_SOURCE_BLE, false);
         ble_npl_callout_stop(&link_timer);
+        audio_ack_subscribed = false;
+        ble_npl_callout_stop(&audio_ack_timer);
         advertise();
         break;
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "MTU=%u", event->mtu.value);
+        break;
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        if (event->subscribe.attr_handle == audio_ack_handle) {
+            audio_ack_subscribed = event->subscribe.cur_notify != 0;
+        }
+        break;
+    case BLE_GAP_EVENT_DATA_LEN_CHG:
+        ESP_LOGI(TAG, "data length tx=%u rx=%u", event->data_len_chg.max_tx_octets,
+                 event->data_len_chg.max_rx_octets);
         break;
     case BLE_GAP_EVENT_CONN_UPDATE: {
         struct ble_gap_conn_desc desc;
@@ -273,6 +395,7 @@ esp_err_t ble_audio_init(void)
     assert(rc == 0);
     ble_hs_cfg.sync_cb = on_sync;
     ble_npl_callout_init(&link_timer, nimble_port_get_dflt_eventq(), configure_link, NULL);
+    ble_npl_callout_init(&audio_ack_timer, nimble_port_get_dflt_eventq(), notify_audio_ack, NULL);
     nimble_port_freertos_init(host_task);
     return ESP_OK;
 }

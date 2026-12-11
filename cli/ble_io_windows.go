@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"time"
+	"unsafe"
 
+	"github.com/go-ole/go-ole"
+	"github.com/saltosystems/winrt-go"
 	winbt "github.com/saltosystems/winrt-go/windows/devices/bluetooth"
 	gatt "github.com/saltosystems/winrt-go/windows/devices/bluetooth/genericattributeprofile"
+	"github.com/saltosystems/winrt-go/windows/foundation"
 	"github.com/saltosystems/winrt-go/windows/storage/streams"
 )
 
@@ -22,11 +26,87 @@ func checkGatt(code gatt.GattCommunicationStatus, err error) error {
 
 func (l *bleLink) status(buf []byte) (int, error) { return readBLE(l.state, buf) }
 
+func (l *bleLink) audioAcks() <-chan audioStatus { return l.acks }
+
+func subscribeBLEAcks(ctx context.Context, characteristic *gatt.GattCharacteristic) (bleAckQueue, func(), error) {
+	acks := make(bleAckQueue, 1)
+	iid := winrt.ParameterizedInstanceGUID(foundation.GUIDTypedEventHandler,
+		gatt.SignatureGattCharacteristic, gatt.SignatureGattValueChangedEventArgs)
+	handler := foundation.NewTypedEventHandler(ole.NewGUID(iid), func(_ *foundation.TypedEventHandler, _, arg unsafe.Pointer) {
+		value, err := (*gatt.GattValueChangedEventArgs)(arg).GetCharacteristicValue()
+		if err != nil {
+			return
+		}
+		defer value.Release()
+		var data [audioStatusSize]byte
+		n, err := readBLEBuffer(value, data[:])
+		if err == nil && n == len(data) {
+			acks.publish(data[:])
+		}
+	})
+	token, err := characteristic.AddValueChanged(handler)
+	if err != nil {
+		handler.Release()
+		return nil, nil, err
+	}
+	unsubscribe := func() {
+		_ = characteristic.RemoveValueChanged(token)
+		handler.Release()
+	}
+	op, err := characteristic.WriteClientCharacteristicConfigurationDescriptorAsync(
+		gatt.GattClientCharacteristicConfigurationDescriptorValueNotify)
+	if err == nil {
+		result, awaitErr := awaitWinRT(ctx, op, gatt.SignatureGattCommunicationStatus)
+		err = checkGatt(gatt.GattCommunicationStatus(uintptr(result)), awaitErr)
+	}
+	if err != nil {
+		unsubscribe()
+		return nil, nil, err
+	}
+	return acks, unsubscribe, nil
+}
+
 func (l *bleLink) version(buf []byte) (int, error) {
 	if l.firmware == nil {
 		return 0, nil
 	}
 	return readBLE(l.firmware, buf)
+}
+
+func (l *bleLink) profile(buf []byte) (int, error) {
+	if l.audioProfile == nil {
+		return 0, nil
+	}
+	return readBLE(l.audioProfile, buf)
+}
+
+func (l *bleLink) channels(buf []byte) (int, error) {
+	if l.audioChannels == nil {
+		return 0, nil
+	}
+	return readBLE(l.audioChannels, buf)
+}
+
+func (l *bleLink) readName(buf []byte) (int, error) {
+	if l.name == nil {
+		return 0, nil
+	}
+	return readBLE(l.name, buf)
+}
+
+func (l *bleLink) writeName(data []byte) error {
+	return writeBLE(l.name, gatt.GattWriteOptionWriteWithResponse, data)
+}
+
+func (l *bleLink) storeStatus(buf []byte) (int, error) {
+	if l.store == nil {
+		return 0, nil
+	}
+	return readBLE(l.store, buf)
+}
+
+func (l *bleLink) storeCommand(data []byte) error {
+	return writeBLE(l.store, gatt.GattWriteOptionWriteWithResponse, data)
 }
 
 func (l *bleLink) command(data []byte) error {
@@ -63,6 +143,10 @@ func readBLE(c *gatt.GattCharacteristic, target []byte) (int, error) {
 		return 0, err
 	}
 	defer value.Release()
+	return readBLEBuffer(value, target)
+}
+
+func readBLEBuffer(value *streams.IBuffer, target []byte) (int, error) {
 	size, err := value.GetLength()
 	if err != nil || uint32(len(target)) < size {
 		return int(size), err

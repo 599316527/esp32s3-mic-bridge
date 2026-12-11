@@ -3,6 +3,7 @@ import { IconSettings } from "@tabler/icons-react";
 import { Button } from "./components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
 import { Switch } from "./components/ui/switch";
+import { feedback } from "./feedback";
 import { messages } from "./i18n";
 import { notificationPermission } from "./notifications";
 import { player } from "./player";
@@ -10,16 +11,14 @@ import { player } from "./player";
 export function SettingsButton({ state }: { state: ReturnType<typeof player.snapshot> }) {
   const [permission, setPermission] = useState(notificationPermission);
   const [requesting, setRequesting] = useState(false);
-  const [failed, setFailed] = useState(false);
   const requestPermission = async (): Promise<void> => {
     if (requesting || notificationPermission() !== "default") return;
-    setFailed(false);
     setRequesting(true);
     try {
       setPermission(await Notification.requestPermission());
     } catch (error) {
       console.warn(messages.notificationFailed, error);
-      setFailed(true);
+      feedback.toast("error", messages.notificationFailed);
     } finally {
       setRequesting(false);
     }
@@ -28,7 +27,6 @@ export function SettingsButton({ state }: { state: ReturnType<typeof player.snap
     <Popover onOpenChange={open => {
       if (open) {
         setPermission(notificationPermission());
-        setFailed(false);
       }
     }}>
       <PopoverTrigger asChild>
@@ -58,7 +56,6 @@ export function SettingsButton({ state }: { state: ReturnType<typeof player.snap
               onClick={() => void requestPermission()}>{messages.allowNotifications}</Button>
           )}
         </div>
-        {failed && <p className="mt-2 text-xs text-destructive" role="alert">{messages.notificationFailed}</p>}
       </PopoverContent>
     </Popover>
   );

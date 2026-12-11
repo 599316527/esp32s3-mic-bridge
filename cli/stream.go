@@ -17,28 +17,37 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32) (audio
 		return audioStatus{}, fmt.Errorf("open WAV: %w", err)
 	}
 	defer file.Close()
-	total, err := seekPCM(file, d.sampleRate)
-	if err != nil {
-		return audioStatus{}, err
-	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.mu.Lock()
+	if d.link == nil {
+		d.mu.Unlock()
+		return audioStatus{}, errNoConnection
+	}
 	if d.streamActive {
 		d.mu.Unlock()
 		return audioStatus{}, errors.New("an audio stream is already active")
 	}
+	if d.writing {
+		d.mu.Unlock()
+		return audioStatus{}, errDownloading
+	}
 	d.streamActive, d.stop = true, cancel
+	rate, channels := d.sampleRate, d.channels
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		d.streamActive, d.playRequested, d.stop = false, false, nil
 		d.mu.Unlock()
 	}()
+	total, err := seekPCM(file, rate, channels)
+	if err != nil {
+		return audioStatus{}, err
+	}
 	started, err := d.beginStream(runCtx, total, seconds)
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
-			return audioStatus{State: idle}, nil
+			return audioStatus{State: idle, SampleRate: rate, Channels: channels}, nil
 		}
 		return audioStatus{}, err
 	}
@@ -46,10 +55,12 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32) (audio
 	if err != nil {
 		cleanup, stopErr := d.stopStream(started.Session)
 		if ctx.Err() == nil && runCtx.Err() != nil && stopErr == nil {
+			cleanup.SampleRate, cleanup.Channels = rate, channels
 			return cleanup, nil
 		}
 		return result, errors.Join(err, stopErr)
 	}
+	result.SampleRate, result.Channels = rate, channels
 	return result, nil
 }
 
@@ -75,7 +86,11 @@ func (d *daemon) beginStream(ctx context.Context, total, seconds uint32) (audioS
 				d.mu.Unlock()
 				return audioStatus{}, err
 			}
-			s, err := sendCommand(d.link, d.Transport, cmdBegin, total)
+			op := byte(cmdBegin)
+			if d.channels == 2 {
+				op = cmdBeginStereo
+			}
+			s, err := sendCommand(d.link, d.Transport, op, total)
 			d.mu.Unlock()
 			return s, err
 		}
@@ -97,11 +112,10 @@ func (d *daemon) stopStream(session uint32) (audioStatus, error) {
 }
 
 func (d *daemon) feedStream(ctx context.Context, input io.Reader, initial audioStatus) (audioStatus, error) {
-	payload := payloadBytes(d.Transport, initial)
-	burstFrames := 24
-	if d.Transport == usb {
-		burstFrames = 1
+	if d.Transport == bt {
+		return d.feedBluetooth(ctx, input, initial)
 	}
+	payload := payloadBytes(d.Transport, initial)
 	buffer := make([]byte, payload)
 	preload := min(initial.Total, initial.Preload)
 	var offset uint32
@@ -135,7 +149,7 @@ func (d *daemon) feedStream(ctx context.Context, input io.Reader, initial audioS
 				if !started {
 					limit = preload
 				}
-				count := min(limit-offset, s.Capacity-s.Buffered, uint32(payload*burstFrames))
+				count := min(limit-offset, s.Capacity-s.Buffered, uint32(payload))
 				if count > 0 {
 					offset, err = d.writeBurst(ctx, input, s.Session, offset, count, buffer)
 					ackDeadline = time.Now().Add(5 * time.Second)

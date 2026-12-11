@@ -94,7 +94,40 @@ func (l *usbLink) control(kind, request byte, data []byte) (int, error) {
 func (l *usbLink) status(buf []byte) (int, error) { return l.control(0xc1, 0x40, buf) }
 
 func (l *usbLink) version(buf []byte) (int, error) {
-	n, err := l.control(0xc1, 0x44, buf)
+	return l.readOptional(0x44, buf)
+}
+
+func (l *usbLink) profile(buf []byte) (int, error) { return l.readOptional(0x48, buf) }
+
+func (l *usbLink) channels(buf []byte) (int, error) { return l.readOptional(0x49, buf) }
+
+func (l *usbLink) storeStatus(buf []byte) (int, error) { return l.readOptional(0x4a, buf) }
+
+func (l *usbLink) storeCommand(data []byte) error {
+	n, err := l.control(0x41, 0x4a, data)
+	if err == nil && n != len(data) {
+		return fmt.Errorf("short USB storage command: %d of %d bytes", n, len(data))
+	}
+	return err
+}
+
+func (l *usbLink) releaseStreamLink() error {
+	_, err := l.control(0x41, 0x47, nil)
+	return err
+}
+
+func (l *usbLink) readName(buf []byte) (int, error) { return l.readOptional(0x45, buf) }
+
+func (l *usbLink) writeName(data []byte) error {
+	n, err := l.control(0x41, 0x45, data)
+	if err == nil && n != len(data) {
+		return fmt.Errorf("short USB name write: %d of %d bytes", n, len(data))
+	}
+	return err
+}
+
+func (l *usbLink) readOptional(request byte, buf []byte) (int, error) {
+	n, err := l.control(0xc1, request, buf)
 	if errors.Is(err, usbError(C.kIOUSBPipeStalled)) {
 		return 0, nil
 	}

@@ -1,34 +1,37 @@
 import type { AudioConnection, ConnectionKind } from "./api";
 import { createDevices } from "./devices";
 import type { DeviceState } from "./devices";
+import { feedback } from "./feedback";
 import { messages } from "./i18n";
 import { notifyStreamDisconnected } from "./notifications";
+import type { AudioFormat } from "./pcm";
+import { readAudioDuration } from "./pcm";
+import { downloadAudio, readStorageSegments } from "./offline-transfer";
 import { readPlaylist, writePlaylist } from "./playlist-storage";
 import type { SavedTrack } from "./playlist-storage";
 import { readPreferences, savePreferences } from "./preferences";
 import type { Preferences } from "./preferences";
 import { createTrackStream } from "./track-stream";
 import type { TrackState } from "./track-stream";
-import { localizedMessage } from "./ui-error";
+import { LocalizedError, localizedMessage } from "./ui-error";
 import { stopDevice } from "./upload";
 
 export type Track = SavedTrack & { duration: number | undefined };
 
 type PlayerState = DeviceState & Preferences & Omit<TrackState, "phase"> & {
   entered: boolean;
+  mode: "stream" | "offline";
   tracks: Track[];
   currentId: string | undefined;
   phase: TrackState["phase"] | "idle" | "done";
   controlling: boolean;
-  error: string;
-  storageError: string;
   storedBytes: number | undefined;
 };
 
 let state: PlayerState = {
-  entered: false, devices: [], choosing: undefined, connectionError: "", connectionKind: undefined,
-  tracks: [], currentId: undefined, waveform: undefined, progress: undefined, streamErrors: new Map(),
-  phase: "idle", controlling: false, error: "", storageError: "", storedBytes: undefined, ...readPreferences(),
+  entered: false, mode: "stream", devices: [], choosing: undefined,
+  tracks: [], currentId: undefined, waveform: undefined, progress: undefined,
+  phase: "idle", controlling: false, storedBytes: undefined, ...readPreferences(),
 };
 const listeners = new Set<() => void>();
 const played = new Set<string>();
@@ -41,10 +44,13 @@ function publish(change: Partial<PlayerState>): void {
 }
 
 const devices = createDevices(current => {
-  publish(current);
+  const leftOffline = state.mode === "offline" && state.entered && current.devices.length === 0;
+  publish(leftOffline ? { ...current, entered: false } : current);
   if (!state.entered) {
     if (current.devices.some(device => device.state === "online")) {
-      restoration ??= restorePlaylist().then(() => {
+      restoration ??= restorePlaylist();
+      void restoration.then(() => {
+        if (!state.devices.some(device => device.state === "online")) return;
         publish({ entered: true });
         preloadFirst();
       });
@@ -54,9 +60,14 @@ const devices = createDevices(current => {
   syncTrack();
   preloadFirst();
 }, device => {
-  if (active?.started() && state.phase === "playing") notifyStreamDisconnected(device.name);
+  if (active?.started() && state.phase === "playing") {
+    feedback.toast("warning", device.error || messages.streamDisconnectedBody(device.name));
+    notifyStreamDisconnected(device.name);
+  } else if (device.error && !state.controlling) {
+    feedback.toast("warning", device.error);
+  }
 }, () => {
-  if (state.controlling) return;
+  if (state.mode === "offline" || state.controlling) return;
   if (state.phase === "preloading") active?.start();
   else void togglePlayback();
 });
@@ -81,16 +92,16 @@ async function restorePlaylist(): Promise<void> {
     tracks.forEach(readDuration);
   } catch (error) {
     console.warn(error);
-    publish({ storageError: messages.playlistRestoreFailed });
+    feedback.toast("warning", messages.playlistRestoreFailed);
   }
 }
 
 function savePlaylist(tracks: readonly Track[]): void {
   void writePlaylist(tracks).then(() => {
-    publish({ storedBytes: totalBytes(tracks), storageError: "" });
+    publish({ storedBytes: totalBytes(tracks) });
   }, error => {
     console.warn(error);
-    publish({ storageError: messages.playlistSaveFailed });
+    feedback.toast("warning", messages.playlistSaveFailed);
   });
 }
 
@@ -98,28 +109,16 @@ function setDuration(id: string, duration: number): void {
   publish({ tracks: state.tracks.map(track => track.id === id ? { ...track, duration } : track) });
 }
 
-function readDuration(track: Track): void {
-  const media = document.createElement("audio");
-  const url = URL.createObjectURL(track.file);
-  const release = (): void => {
-    URL.revokeObjectURL(url);
-    media.removeAttribute("src");
-    media.load();
-  };
-  media.addEventListener("loadedmetadata", () => {
-    if (Number.isFinite(media.duration)) setDuration(track.id, media.duration);
-    release();
-  }, { once: true });
-  media.addEventListener("error", release, { once: true });
-  media.preload = "metadata";
-  media.src = url;
+async function readDuration(track: Track): Promise<void> {
+  const duration = await readAudioDuration(track.file);
+  if (duration !== undefined) setDuration(track.id, duration);
 }
 
 function addFiles(files: readonly File[]): void {
   if (files.length === 0) return;
   const added = files.map(file => ({ id: crypto.randomUUID(), file, duration: undefined }));
   const tracks = [...state.tracks, ...added];
-  publish({ tracks, error: "" });
+  publish({ tracks });
   savePlaylist(tracks);
   added.forEach(readDuration);
   preloadFirst();
@@ -142,7 +141,7 @@ function clearTrack(phase: "idle" | "done"): void {
   active?.close();
   active = undefined;
   played.clear();
-  publish({ phase, currentId: undefined, waveform: undefined, progress: undefined, streamErrors: new Map() });
+  publish({ phase, currentId: undefined, waveform: undefined, progress: undefined });
 }
 
 function loadTrack(track: Track, autoplay: boolean): void {
@@ -165,22 +164,24 @@ function loadTrack(track: Track, autoplay: boolean): void {
       if (next) loadTrack(next, true);
       else clearTrack("done");
     },
-    failed(error) {
+    participantFailed(id, message) {
+      const device = state.devices.find(device => device.id === id);
+      feedback.toast("error", device ? `${device.name}: ${message}` : message);
+    },
+    failed() {
       clearTrack("idle");
-      publish({ error });
     },
   });
   active = run;
   publish({
     currentId: track.id, phase: "preloading", waveform: undefined, progress: undefined,
-    streamErrors: new Map(), error: "",
   });
   syncTrack();
 }
 
 function preloadFirst(): void {
   const track = state.tracks[0];
-  if (!track || !state.entered || state.controlling || state.phase === "done" ||
+  if (!track || !state.entered || state.mode === "offline" || state.controlling || state.phase === "done" ||
       active?.started() || state.currentId === track.id ||
       !state.devices.some(device => device.state === "online")) return;
   loadTrack(track, false);
@@ -200,7 +201,7 @@ async function togglePlayback(): Promise<void> {
     return;
   }
   if (state.phase === "playing" || state.phase === "paused") {
-    publish({ controlling: true, error: "" });
+    publish({ controlling: true });
     try {
       await run.pausePlayback(state.phase === "playing");
     } finally {
@@ -209,13 +210,15 @@ async function togglePlayback(): Promise<void> {
   }
 }
 
-async function stop(): Promise<void> {
-  if (state.controlling) return;
-  publish({ controlling: true, error: "" });
+async function stop(): Promise<boolean> {
+  if (state.controlling) return false;
+  publish({ controlling: true });
   clearTrack("idle");
   const results = await Promise.allSettled([...onlineLinks().values()].map(link => link && stopDevice(link)));
   const failure = results.find(result => result.status === "rejected");
-  publish({ controlling: false, error: failure ? localizedMessage(failure.reason, messages.errors.commandFailed) : "" });
+  publish({ controlling: false });
+  if (failure) feedback.toast("error", localizedMessage(failure.reason, messages.errors.commandFailed));
+  return failure === undefined;
 }
 
 async function removeTracks(id?: string): Promise<void> {
@@ -226,8 +229,7 @@ async function removeTracks(id?: string): Promise<void> {
   publish({ tracks });
   savePlaylist(tracks);
   if (stopsPlayback) {
-    await stop();
-    if (state.error === "") preloadFirst();
+    if (await stop()) preloadFirst();
   }
 }
 
@@ -237,13 +239,46 @@ export const player = {
     return () => { listeners.delete(listener); };
   },
   snapshot: () => state,
-  connect(kind: ConnectionKind, bundledVersion: string) {
-    return devices.add(kind, bundledVersion);
+  connect(kind: ConnectionKind, bundledVersion: string, mode: PlayerState["mode"] = "stream") {
+    if (!state.entered && state.choosing === undefined) publish({ mode });
+    return devices.add(kind, bundledVersion, !state.entered);
   },
   reconnect: devices.reconnect,
   removeDevice: devices.remove,
   renameDevice: devices.rename,
   restartDevice: devices.restart,
+  async readDeviceStorage(id: string) {
+    const storage = devices.connection(id)?.offline;
+    if (!storage) throw new LocalizedError(messages.deviceDownload.unavailable);
+    const status = await storage.read();
+    const segments = await readStorageSegments(storage, status.used);
+    return { ...status, segments };
+  },
+  async downloadToDevice(id: string, files: readonly File[], format: AudioFormat,
+    update: Parameters<typeof downloadAudio>[3], overwrite: boolean): Promise<void> {
+    if (state.controlling || active?.started()) throw new LocalizedError(messages.deviceDownload.busy);
+    const link = devices.connection(id);
+    if (!link?.offline) throw new LocalizedError(messages.deviceDownload.unavailable);
+    publish({ controlling: true });
+    clearTrack("idle");
+    try {
+      await stopDevice(link);
+      await downloadAudio(link.offline, files, format, update, overwrite);
+    } finally {
+      publish({ controlling: false });
+      preloadFirst();
+    }
+  },
+  async setDeviceFormat(id: string, format: AudioFormat): Promise<void> {
+    if (state.controlling || active?.started()) throw new LocalizedError(messages.deviceSampleRate.busy);
+    publish({ controlling: true });
+    try {
+      await devices.setFormat(id, format);
+    } finally {
+      publish({ controlling: false });
+      preloadFirst();
+    }
+  },
   addFiles,
   removeTracks,
   reorder,

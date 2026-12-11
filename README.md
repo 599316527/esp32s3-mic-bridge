@@ -10,8 +10,8 @@ then use the web app to stream audio to MicBridge.
 
 | Board | Control connection | USB microphone output |
 | --- | --- | --- |
-| ESP32-S3 | USB or Bluetooth LE | 48 kHz over USB, 16 kHz over Bluetooth, mono |
-| RP2040 | USB | 16 kHz mono |
+| ESP32-S3 | USB or Bluetooth LE | 16, 24, 32, or 48 kHz, mono or stereo. Defaults to 48 kHz stereo over USB and 16 kHz mono over Bluetooth |
+| RP2040 | USB | 16, 24, 32, or 48 kHz, mono or stereo. Defaults to 16 kHz stereo |
 
 ### ESP32-S3 hardware
 
@@ -21,14 +21,14 @@ device's USB serial number, in uppercase hexadecimal.
 
 - 16 MB Quad SPI Flash, 8 MB Octal PSRAM.
 - UART0 console at 115200 baud through the COM Type-C port.
-- USB Audio Class 2 microphone and mono PCM16 transfer at 16 kHz in Bluetooth mode and 48 kHz in USB mode.
-- A 4 MB PSRAM ring buffer with a selectable 3–30 second prebuffer; playback advances
+- USB Audio Class 2 microphone and PCM16 transfer at the configured rate and channel count.
+- A 4 MB PSRAM ring buffer. Playback advances
   independently of whether the computer is capturing the USB microphone.
 - No router credentials, network authentication, or additional modules are needed.
 - Startup logs show the ESP-IDF version and detected memory sizes.
-- PSRAM is tested during startup. The GPIO48 RGB LED is off when disconnected
-  or stopped, dim green when connected or paused, and pulses green while
-  streaming. Losing the connection during a stream makes it pulse red.
+- PSRAM is tested during startup. In streaming mode, the GPIO48 RGB LED is off
+  when disconnected or stopped, dim green when connected or paused, and pulses
+  green while streaming. Losing the connection during a stream makes it pulse red.
 
 Connect the native USB data port to use `BridgeMic-XXXX` on macOS.
 Playback uses a 1 ms device clock independent of USB
@@ -59,15 +59,16 @@ or resume streaming the current track. The RGB LED turns white for one second.
    Use a data cable on the board's **USB** port. The browser sends audio and the
    recording app receives it through the same cable. On ESP32-S3, choose
    **Connect via Bluetooth** and select **MicBridge-XXXX** when the browser is on a separate device. Use the device
-   button in the banner to reconnect over the selected connection.
-   When changing modes, the microphone temporarily disconnects and returns at the new rate.
+   button in the banner to reconnect or edit the microphone sample rate and channel count.
+   The board saves both settings separately for USB and Bluetooth. The microphone briefly
+   reconnects when either setting changes.
 4. Add local audio files and drag the handles to reorder them. The first track
    preloads automatically. Use the settings menu to turn on playlist looping.
 5. Select **BridgeMic-XXXX** with the matching suffix in the recording application.
-6. Click the play icon once 3 seconds are loaded, or once the whole track is
+6. Click the stream icon once 1 second is loaded, or once the whole track is
    loaded if it is shorter. While waiting to start, the page keeps preloading
    until the entire track is loaded or the device buffer is full. Tracks play in
-   order at the selected mode's sample rate, with
+   order in the selected microphone format, with
    pause and resume controls, whether or not the computer opens the USB microphone.
    USB audio reaches the computer while its host requests microphone packets.
    Keep the page open and the computer awake. Stop returns playback to the start of the list.
@@ -76,11 +77,28 @@ The ESP32-S3 uses a custom GATT service. Pairing through the OS Bluetooth speake
 settings is unnecessary. The page requires localhost or HTTPS and either WebUSB
 or Web Bluetooth. The firmware accepts one playback session at a time.
 The USB input stays silent outside playback. The audio ring buffer uses 4 MB of
-PSRAM on ESP32-S3 and 192,000 bytes of RAM on RP2040. Files larger than the ring
-are supported by continuous flow control. A 16 kHz stream needs 32,000 payload
-bytes/s and a 48 kHz stream needs 96,000 payload bytes/s. The browser resamples
-to the device's rate and averages stereo to mono.
+PSRAM on ESP32-S3 and 212,992 bytes of RAM on RP2040 (about 1.11 seconds at 48 kHz stereo).
+Files larger than the ring are supported by continuous flow control. PCM16 requires
+two bytes per channel per sample. The browser converts files to the configured
+sample rate and channel count.
 The Mac keeps its existing network; firmware does not enable Wi-Fi.
+
+## Offline playback
+
+Open the **Offline** tab and connect your device. Choose playlist files or add
+files for this download only, then select the output sample rate and channel count.
+Use **Append** to keep existing audio. Turn it off to replace all saved audio.
+If only part of the last file fits, MicBridge saves that part.
+Replacing stored audio requires firmware v0.2.13 or newer.
+
+After disconnecting the web app or CLI, leave the board's USB data port plugged
+into the recording device. Press **BOOT** on ESP32-S3 or **BOOTSEL** on Pico to
+start or pause the saved audio. The device loops through saved tracks and starts
+paused from the beginning after a restart. Each track uses the format selected
+when it was written. Switching between tracks with different formats causes the
+USB microphone to reconnect.
+During offline playback, the ESP32-S3 LED pulses yellow and the Pico LED
+alternates one second on and one second off.
 
 ## CLI for macOS and Windows
 
@@ -124,11 +142,21 @@ The CLI holds one connection in a background process until you run
 specific active device. With USB, release the device in the browser first so
 the CLI can claim the data interface.
 
-`stream` (alias `push`) accepts mono PCM16 WAV at the connected device's sample
-rate. Use a 16 kHz WAV for RP2040 and run `micbridge status` to check the rate.
+`micbridge rename <suffix>` saves the device name suffix. Restart the board to
+update the device names seen by the operating system.
+`micbridge sample-rate <16000|24000|32000|48000>` sets the microphone rate for
+the current connection type. `micbridge channels <1|2>` sets mono or stereo.
+Run `micbridge status` to check both.
+
+`stream` (alias `push`) accepts PCM16 WAV matching the device's sample rate and channel count.
 Streaming starts after preloading and runs until the device finishes. Use
-`--preload 3` to set the preload duration (3–30 seconds, capped at 6 on RP2040).
+`--preload 3` to set the preload duration (3–30 seconds, capped by device buffer capacity).
 Run `pause`, `resume`, `stop`, or `status` from another shell during a stream.
+
+After connecting, use `micbridge download --sample-rate 48000 --channels 2 a.wav b.wav`
+to store PCM16 WAV files for offline playback. The WAV format must match the two
+flags. Files are written in order and the last file is shortened if space runs out.
+Use `--append` to keep existing audio (the default) or `--overwrite` to replace it.
 
 ## Build with Docker
 
@@ -224,7 +252,10 @@ sample count and sample values, rather than relying only on firmware counters.
 
 Service UUID: `83b90001-0c40-4b33-ae46-8a7b612bed12`.
 Characteristics use the same suffix, with `0002` (control), `0003` (data),
-`0004` (status), and `0005` (firmware version, read-only UTF-8).
+`0004` (status), `0005` (firmware version, read-only UTF-8), and
+`0009` (audio profile, read-only: configured rate as u16 followed by a 0/1 readiness byte),
+`000a` (receive progress notifications, in the same format as status), and
+`000b` (configured channel count, read-only u8).
 All multi-byte integers and PCM samples are little endian.
 
 | Characteristic | Operation | Value |
@@ -233,16 +264,20 @@ All multi-byte integers and PCM samples are little endian.
 | Data | Write without response | session u32, PCM byte offset u32, even-length PCM16 payload |
 | Status | Read | 40-byte status, layout below |
 
-Control opcodes: 1 begins a session (argument: total PCM bytes, even, 1..INT32_MAX);
+Control opcodes: 1 begins a mono session and 9 begins a stereo session (argument:
+total PCM bytes, aligned to complete sample frames, 1..INT32_MAX);
 2 starts playback after prebuffering; 3 stops; 4 pauses; 5 resumes (each takes the session);
-6 sets the prebuffer duration in seconds (3..30) before a session begins.
+6 sets the prebuffer duration in seconds (1..30) before a session begins.
+7 saves the sample rate in Hz for the current transport while streaming is stopped.
+8 saves the sample rate in the low 16 bits and the channel count in the high
+16 bits for the current transport while streaming is stopped.
 Beginning while a session is active is rejected. Status reports the new session ID.
 Only one BLE connection is supported. No pairing, encryption or authorization is
 configured: use in a controlled local test environment.
 
 | Offset | Type | Field |
 | --- | --- | --- |
-| 0 | u8 | Version, 5: 16 kHz mono PCM16; playback independent of USB capture |
+| 0 | u8 | Version 5, PCM16 in the configured format |
 | 1 | u8 | State: idle=0, buffering=1, armed=2, playing=3, done=4, failed=5, paused=6 |
 | 2 | u8 | USB capture active, 0/1 |
 | 3 | u8 | Last write result: OK=0, invalid=1, conflict=2, full=3 |
@@ -252,11 +287,12 @@ configured: use in a controlled local test environment.
 | 38 | u8 | Notice: none=0, buffering after underrun=1, rejected packet failure=2 |
 | 39 | u8 | Link parameter requests complete, 0/1 |
 
-Wait for link setup, then send at most 24 packets per burst. Each value is at
-most `min(MTU-3, 512)` bytes including its 8-byte header. Read status until
-`received` acknowledges the burst before sending another. Write completion alone
-does not acknowledge peripheral reception. Bound this wait; stop on any rejection,
-session change or playback failure. Never send more than the reported free buffer.
+Wait for link setup before streaming. The web app and CLI send up to 486 PCM bytes
+per write, so a full write, including headers, fits in two 251-byte link packets.
+They advance the send window using the device's acknowledged byte count, with
+up to 40 writes outstanding when notifications are available and 24 when polling.
+Leave room for outstanding writes in the reported free buffer and stop on
+rejection, session change, or playback failure.
 The firmware requests 251-byte link packets, 2M PHY, and a 15 ms connection interval
 in separate steps to avoid colliding with the central's initial negotiation.
 The central ultimately selects connection parameters.
@@ -267,10 +303,11 @@ On the same composite device as the UAC2 microphone, claim the vendor-specific
 interface (class `ff`, subclass `42`, protocol `01`, hex). On that interface,
 vendor control request `0x40` (IN) reads status version 6. The status uses the
 same layout with the current microphone sample rate at offset 36, where BLE
-reports MTU. On ESP32-S3, request `0x43` (OUT, no payload) selects 48 kHz mode
-while idle. The RP2040 reports a fixed 16 kHz rate.
+reports MTU. On ESP32-S3, request `0x43` (OUT, no payload) selects the USB profile
+while idle. Request `0x48` (IN, 3 bytes) reads the configured USB rate and readiness.
+Request `0x49` (IN, 1 byte) reads the configured USB channel count.
 Request `0x44` (IN, up to 32 bytes) reads the firmware version as UTF-8.
-If the rate changes, reopen the device with the same serial number after it
+If the rate or channel count changes, reopen the device with the same serial number after it
 enumerates again. Request `0x41` (OUT) writes the same 5-byte command. Check
 the result in status after each command.
 

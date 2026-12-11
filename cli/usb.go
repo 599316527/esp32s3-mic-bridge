@@ -11,16 +11,20 @@ type usbSession interface {
 	link
 	preferredRate() uint16
 	selectMode() error
+	releaseStreamLink() error
 }
 
-func connectUSB(ctx context.Context, id string) (link, error) {
+func connectUSB(ctx context.Context, id string, expected audioProfile) (link, error) {
+	if expected.rate != 0 {
+		return waitUSBProfile(ctx, id, expected)
+	}
 	device, err := openUSB(id)
 	if err != nil {
 		return nil, err
 	}
-	status, err := readStatus(device, usb)
 	rate := device.preferredRate()
-	if err == nil && status.SampleRate == rate {
+	profile, err := readUSBProfile(device)
+	if err == nil && profile.ready {
 		return device, nil
 	}
 	if err != nil {
@@ -28,31 +32,48 @@ func connectUSB(ctx context.Context, id string) (link, error) {
 		return nil, err
 	}
 	if rate == 16000 {
-		device.close()
-		return nil, fmt.Errorf("RP2040 USB microphone reported %d Hz, want %d Hz", status.SampleRate, rate)
+		_, err = readStore(device)
 	}
-	err = device.selectMode()
+	if rate != 16000 || err == nil {
+		err = device.selectMode()
+	} else if errors.Is(err, errStorageUnsupported) {
+		err = nil
+	}
 	device.close()
 	if err != nil {
-		return nil, fmt.Errorf("select 48 kHz USB mode: %w", err)
+		return nil, fmt.Errorf("select USB mode: %w", err)
 	}
+	return waitUSBProfile(ctx, id, profile)
+}
+
+func readUSBProfile(device usbSession) (audioProfile, error) {
+	profile, err := readProfile(device)
+	if err != nil || profile.rate != 0 {
+		return profile, err
+	}
+	status, err := readStatus(device, usb)
+	rate := device.preferredRate()
+	return audioProfile{rate: rate, ready: status.SampleRate == rate, channels: 1}, err
+}
+
+func waitUSBProfile(ctx context.Context, id string, expected audioProfile) (link, error) {
 	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	var last error
 	for {
 		if err := wait(deadline, 150*time.Millisecond); err != nil {
-			return nil, fmt.Errorf("wait for 48 kHz USB device to return: %w", err)
+			return nil, fmt.Errorf("wait for %d Hz, %d-channel USB microphone: %w", expected.rate, expected.channels, errors.Join(err, last))
 		}
 		device, err := openUSB(id)
-		if errors.Is(err, errDeviceMissing) {
+		if err != nil {
+			last = err
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		status, err := readStatus(device, usb)
-		if err == nil && status.SampleRate == rate {
+		profile, err := readUSBProfile(device)
+		if err == nil && profile.ready && profile.rate == expected.rate && profile.channels == expected.channels {
 			return device, nil
 		}
+		last = err
 		device.close()
 	}
 }

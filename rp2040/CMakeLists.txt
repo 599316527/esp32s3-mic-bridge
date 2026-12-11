@@ -14,9 +14,11 @@ pico_sdk_init()
 add_executable(micbridge_rp2040
     main.c
     name_storage.c
+    offline_flash.c
     ../main/device_name.c
     ../main/stream_core.c
     ../main/audio_protocol.c
+    ../main/offline_audio.c
     ../main/usb_descriptors.c
     ../main/usb_audio_link.c
 )

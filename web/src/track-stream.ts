@@ -15,10 +15,10 @@ export type TrackState = {
   readonly phase: "preloading" | "ready" | "playing" | "paused";
   readonly waveform: Uint8Array | undefined;
   readonly progress: TrackProgress | undefined;
-  readonly streamErrors: ReadonlyMap<string, string>;
 };
 
 type Participant = {
+  readonly id: string;
   readonly link: AudioConnection;
   readonly abort: AbortController;
   stage: "loading" | "ready" | "launching" | "streaming" | "done" | "failed" | "offline";
@@ -26,18 +26,18 @@ type Participant = {
   sourceOffset: number;
   status: AudioStatus | undefined;
   wake: (() => void) | undefined;
-  error: string;
 };
 
 type TrackEvents = {
   readonly update: (state: TrackState) => void;
   readonly ended: () => void;
-  readonly failed: (error: string) => void;
+  readonly participantFailed: (id: string, message: string) => void;
+  readonly failed: () => void;
 };
 
 export function createTrackStream(file: File, autoplay: boolean, events: TrackEvents) {
   const participants = new Map<string, Participant>();
-  const audioByRate = new Map<number, Promise<ArrayBuffer>>();
+  const audioByFormat = new Map<string, Promise<ArrayBuffer>>();
   let waveform: Uint8Array | undefined;
   let duration = 0;
   let progress: TrackProgress | undefined;
@@ -59,12 +59,10 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
   function refresh(): void {
     if (closed) return;
     const connected = active();
-    const streamErrors = new Map([...participants]
-      .filter(([, unit]) => unit.error)
-      .map(([id, unit]) => [id, unit.error]));
     if (connected.length && duration) {
       const position = (unit: Participant, count: number | undefined) =>
-        unit.stage === "done" ? duration : Math.min(duration, unit.startAt + (count ?? 0) / (2 * unit.link.sampleRate));
+        unit.stage === "done" ? duration :
+          Math.min(duration, unit.startAt + (count ?? 0) / (2 * unit.link.sampleRate * unit.link.channels));
       progress = {
         total: duration,
         played: Math.min(...connected.map(unit => position(unit, unit.status?.played))),
@@ -74,7 +72,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
     }
     if (canLaunch()) connected.forEach(unit => unit.wake?.());
     if (connected.length === 0 && [...participants.values()].some(unit => unit.stage === "failed")) {
-      events.failed(streamErrors.values().next().value ?? messages.errors.playbackFailed);
+      events.failed();
       return;
     }
     if (requested && !paused && !controlling && connected.length && connected.every(unit => unit.stage === "done")) {
@@ -83,7 +81,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
     }
     const playing = requested && connected.some(unit => unit.stage === "streaming" || unit.stage === "done");
     const phase = paused ? "paused" : playing ? "playing" : requested || !connected.length || !ready() ? "preloading" : "ready";
-    events.update({ phase, waveform, progress, streamErrors });
+    events.update({ phase, waveform, progress });
   }
 
   async function feed(unit: Participant, previous?: Participant): Promise<void> {
@@ -97,32 +95,37 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
     };
     try {
       const rate = link.sampleRate;
-      let audio = audioByRate.get(rate);
+      const channels = link.channels;
+      const frameBytes = channels * 2;
+      const bytesPerSecond = rate * frameBytes;
+      const key = `${rate}:${channels}`;
+      let audio = audioByFormat.get(key);
       if (!audio) {
-        audio = decodeFile(file, rate);
-        audioByRate.set(rate, audio);
+        audio = decodeFile(file, { sampleRate: rate, channels });
+        audioByFormat.set(key, audio);
       }
       const pcm = await audio;
       signal.throwIfAborted();
       if (!waveform) {
         waveform = waveformLevels(pcm);
-        duration = pcm.byteLength / (rate * 2);
+        duration = pcm.byteLength / bytesPerSecond;
       }
       const retained = await stopDevice(link, signal);
       signal.throwIfAborted();
-      if (previous?.link.sampleRate === rate && previous.status?.session === retained.session &&
+      if (previous?.link.sampleRate === rate && previous.link.channels === channels && previous.status?.session === retained.session &&
           retained.total === pcm.byteLength - previous.sourceOffset) {
-        unit.startAt = Math.max(unit.startAt, previous.startAt + retained.played / (rate * 2));
+        unit.startAt = Math.max(unit.startAt, previous.startAt + retained.played / bytesPerSecond);
       }
-      const offset = Math.min(pcm.byteLength, Math.floor(unit.startAt * rate) * 2);
-      unit.startAt = offset / (rate * 2);
+      const offset = Math.min(pcm.byteLength, Math.floor(unit.startAt * rate) * frameBytes);
+      unit.startAt = offset / bytesPerSecond;
       unit.sourceOffset = offset;
       if (offset === pcm.byteLength) {
         unit.stage = "done";
         refresh();
         return;
       }
-      let transfer = await prepare(link, pcm, 3, signal, update, offset);
+      const prefill = link.supportsChannels ? 1 : link.supportsSampleRate ? 2 : 3;
+      let transfer = await prepare(link, pcm, prefill, signal, update, offset);
       signal.throwIfAborted();
       unit.stage = "ready";
       refresh();
@@ -148,7 +151,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
     } catch (error) {
       if (signal.aborted) return;
       unit.stage = "failed";
-      unit.error = localizedMessage(error, messages.errors.playbackFailed);
+      events.participantFailed(unit.id, localizedMessage(error, messages.errors.playbackFailed));
       void stopDevice(link).catch(cause => console.warn(cause));
       refresh();
     }
@@ -169,8 +172,8 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
         const previous = participants.get(id);
         if (!link || (previous?.link === link && previous.stage !== "offline")) continue;
         const unit: Participant = {
-          link, stage: "loading", startAt: position, sourceOffset: 0, status: undefined,
-          abort: new AbortController(), wake: undefined, error: "",
+          id, link, stage: "loading", startAt: position, sourceOffset: 0, status: undefined,
+          abort: new AbortController(), wake: undefined,
         };
         participants.set(id, unit);
         void feed(unit, previous);
@@ -196,7 +199,7 @@ export function createTrackStream(file: File, autoplay: boolean, events: TrackEv
             if (unit.abort.signal.aborted || current?.state === "done" && current.session === status.session) return;
             cancel(unit);
             unit.stage = "failed";
-            unit.error = localizedMessage(error, messages.errors.commandFailed);
+            events.participantFailed(unit.id, localizedMessage(error, messages.errors.commandFailed));
             void stopDevice(unit.link).catch(cause => console.warn(cause));
           }
         }));

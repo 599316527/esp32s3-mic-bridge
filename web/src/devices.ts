@@ -1,7 +1,9 @@
-import { chooseDevice, connect } from "./api";
+import { chooseDevice, connect, DeviceSelectionCancelled, IncompatibleFirmware } from "./api";
 import type { AudioConnection, ConnectionKind, ConnectionTarget } from "./api";
 import { deviceNamePrefix } from "./device-name";
+import { feedback } from "./feedback";
 import { messages } from "./i18n";
+import type { AudioChannels, AudioFormat, ExpectedAudioFormat } from "./pcm";
 import { LocalizedError, localizedMessage } from "./ui-error";
 import { stopDevice } from "./upload";
 
@@ -11,18 +13,20 @@ export type Device = {
   readonly name: string;
   readonly suffix: string | undefined;
   readonly supportsRestart: boolean;
+  readonly supportsSampleRate: boolean;
+  readonly supportsChannels: boolean;
+  readonly supportsStorage: boolean;
   readonly board: "esp32s3" | "pico";
   readonly state: "connecting" | "online" | "offline" | "restarting";
   readonly error: string;
   readonly firmwareVersion: string | undefined;
   readonly sampleRate: number | undefined;
+  readonly channels: AudioChannels | undefined;
 };
 
 export type DeviceState = {
   readonly devices: readonly Device[];
   readonly choosing: ConnectionKind | undefined;
-  readonly connectionError: string;
-  readonly connectionKind: ConnectionKind | undefined;
 };
 
 type Entry = {
@@ -42,12 +46,10 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
   const entries = new Map<string, Entry>();
   const closing = new Set<string>();
   let choosing: ConnectionKind | undefined;
-  let connectionKind: ConnectionKind | undefined;
-  let connectionError = "";
   let autoReconnect = true;
 
   const publish = (): void => update({
-    devices: [...entries.values()].map(entry => entry.device), choosing, connectionKind, connectionError,
+    devices: [...entries.values()].map(entry => entry.device), choosing,
   });
 
   function cancelRetry(entry: Entry): void {
@@ -76,7 +78,7 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
     schedule(entry);
   }
 
-  async function open(entry: Entry, reconnecting: boolean, automatic: boolean): Promise<void> {
+  async function open(entry: Entry, reconnecting: boolean, automatic: boolean, expectedFormat?: ExpectedAudioFormat): Promise<void> {
     const { target } = entry;
     if (entries.get(target.id) !== entry || entry.device.state !== "offline") return;
     if (!automatic) cancelRetry(entry);
@@ -84,12 +86,12 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
     publish();
     try {
       const link = await connect(target, reason => disconnect(entry, link, reason),
-        entry.bundledVersion, reconnecting, onStreamRequest);
+        entry.bundledVersion, reconnecting, onStreamRequest, expectedFormat);
       const serial = link.deviceName?.serial ?? entry.serial;
       if (serial && [...entries.values()].some(other => other !== entry && other.serial === serial)) {
         await link.close();
         entries.delete(target.id);
-        connectionError = messages.deviceAlreadyAdded;
+        feedback.toast("info", messages.deviceAlreadyAdded);
         publish();
         return;
       }
@@ -101,31 +103,43 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
         name: link.deviceName ? deviceNamePrefix + link.deviceName.suffix : entry.device.name,
         suffix: link.deviceName?.suffix,
         supportsRestart: !!link.restart,
+        supportsSampleRate: link.supportsSampleRate,
+        supportsChannels: link.supportsChannels, channels: link.channels,
+        supportsStorage: !!link.offline,
       };
       publish();
     } catch (error) {
       const fallback = target.kind === "usb" ? messages.errors.usbConnectFailed : messages.errors.bluetoothConnectFailed;
       entry.device = { ...entry.device, state: "offline", error: localizedMessage(error, fallback) };
-      if (!automatic) {
-        connectionKind = target.kind;
-        connectionError = entry.device.error;
-      }
       publish();
-      if (automatic) schedule(entry);
+      if (error instanceof IncompatibleFirmware) {
+        feedback.alert({ title: messages.errors.firmwareIncompatibleTitle, message: error.message });
+      } else if (!expectedFormat && (!automatic || entry.attempts >= reconnectDelays.length)) {
+        feedback.toast("error", entry.device.error);
+      } else if (automatic) {
+        schedule(entry);
+      }
     }
   }
 
-  async function add(kind: ConnectionKind, bundledVersion: string): Promise<void> {
+  async function add(kind: ConnectionKind, bundledVersion: string, single = false): Promise<void> {
     if (choosing) return;
-    choosing = connectionKind = kind;
-    connectionError = "";
+    choosing = kind;
     publish();
     try {
       const target = await chooseDevice(kind);
+      if (single) {
+        for (const [id, entry] of entries) {
+          if (id !== target.id && entry.device.state === "offline") {
+            cancelRetry(entry);
+            entries.delete(id);
+          }
+        }
+      }
       const existing = entries.get(target.id);
       if (existing) {
         if (existing.device.state === "offline") await open(existing, true, false);
-        else connectionError = messages.deviceAlreadyAdded;
+        else feedback.toast("info", messages.deviceAlreadyAdded);
         return;
       }
       const usbSerial = target.kind === "usb" ? target.device.serialNumber?.toUpperCase() : undefined;
@@ -137,7 +151,7 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
         return usb?.device.vendorId === 0x303a && /^MicBridge-[0-9A-F]{4}$/.test(target.name);
       });
       if (closing.has(target.id) || alternate) {
-        connectionError = messages.deviceAlreadyAdded;
+        feedback.toast("info", messages.deviceAlreadyAdded);
         return;
       }
       const entry: Entry = {
@@ -146,14 +160,15 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
         device: {
           id: target.id, kind, name: target.name, state: "offline", error: "",
           suffix: undefined, board: target.kind === "usb" && target.device.vendorId === 0xcafe ? "pico" : "esp32s3",
-          firmwareVersion: undefined, sampleRate: undefined, supportsRestart: false,
+          firmwareVersion: undefined, sampleRate: undefined, channels: undefined,
+          supportsRestart: false, supportsSampleRate: false, supportsChannels: false, supportsStorage: false,
         },
       };
       entries.set(target.id, entry);
       await open(entry, false, false);
     } catch (error) {
       const fallback = kind === "usb" ? messages.errors.usbConnectFailed : messages.errors.bluetoothConnectFailed;
-      connectionError = localizedMessage(error, fallback);
+      feedback.toast(error instanceof DeviceSelectionCancelled ? "info" : "error", localizedMessage(error, fallback));
     } finally {
       choosing = undefined;
       publish();
@@ -168,7 +183,6 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
     closing.add(id);
     const { connection } = entry;
     entry.connection = undefined;
-    connectionError = "";
     publish();
     try {
       if (connection) {
@@ -195,10 +209,44 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
     publish();
   }
 
-  async function restart(id: string): Promise<void> {
+  async function setFormat(id: string, format: AudioFormat): Promise<void> {
     const entry = entries.get(id);
     const link = entry?.connection;
-    if (!entry || !link?.restart || entry.device.state !== "online") return;
+    if (!entry || !link?.supportsSampleRate) throw new LocalizedError(messages.deviceSampleRate.unavailable);
+    if (link.channels !== format.channels && !link.supportsChannels) throw new LocalizedError(messages.deviceChannels.unavailable);
+    if (link.sampleRate === format.sampleRate && link.channels === format.channels) return;
+    entry.connection = undefined;
+    entry.device = { ...entry.device, state: "connecting", error: "" };
+    publish();
+    try {
+      if (link.supportsChannels) await link.control("format", format.channels << 16 | format.sampleRate);
+      else await link.control("sampleRate", format.sampleRate);
+    } catch (error) {
+      entry.connection = link;
+      entry.device = { ...entry.device, state: "online" };
+      try {
+        await link.readAudio();
+        publish();
+      } catch {
+        disconnect(entry, link);
+      }
+      throw error;
+    }
+    if (entry.target.kind === "bluetooth") {
+      entry.connection = link;
+      entry.device = { ...entry.device, state: "online", sampleRate: link.sampleRate, channels: link.channels };
+      publish();
+      return;
+    }
+    await link.close().catch(error => console.warn(error));
+    entry.device = { ...entry.device, state: "offline" };
+    await open(entry, true, false, link.supportsChannels ? format : { sampleRate: format.sampleRate });
+  }
+
+  async function restart(id: string): Promise<boolean> {
+    const entry = entries.get(id);
+    const link = entry?.connection;
+    if (!entry || !link?.restart || entry.device.state !== "online") return false;
     entry.device = { ...entry.device, state: "restarting", error: "" };
     publish();
     try {
@@ -207,8 +255,9 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
       if (entry.connection === link) {
         entry.device = { ...entry.device, state: "online", error: localizedMessage(error, messages.deviceRestart.failed) };
         publish();
+        feedback.toast("error", entry.device.error);
       }
-      return;
+      return false;
     }
     try {
       await link.close();
@@ -217,15 +266,15 @@ export function createDevices(update: (state: DeviceState) => void, onLost: (dev
     } finally {
       disconnect(entry, link);
     }
+    return true;
   }
 
   return {
-    add, remove, rename, restart,
+    add, remove, rename, restart, setFormat,
     connection: (id: string) => entries.get(id)?.connection,
     reconnect(id: string) {
       const entry = entries.get(id);
       if (!entry) return;
-      connectionError = "";
       return open(entry, true, false);
     },
     setAutoReconnect(enabled: boolean) {

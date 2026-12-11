@@ -75,7 +75,7 @@ static uint8_t configuration[] = {
         1, AUDIO_CHANNEL_CONFIG_NON_PREDEFINED, 0),
     TUD_AUDIO_DESC_TYPE_I_FORMAT(2, 16),
     TUD_AUDIO_DESC_STD_AS_ISO_EP(USB_SPEAKER_OUT, TUSB_XFER_ISOCHRONOUS |
-        TUSB_ISO_EP_ATT_SYNCHRONOUS | TUSB_ISO_EP_ATT_DATA, AUDIO_MAX_PACKET_BYTES, 1),
+        TUSB_ISO_EP_ATT_SYNCHRONOUS | TUSB_ISO_EP_ATT_DATA, AUDIO_SPEAKER_PACKET_BYTES, 1),
     TUD_AUDIO_DESC_CS_AS_ISO_EP(AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK,
         0, AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0),
 #endif
@@ -91,19 +91,30 @@ _Static_assert(sizeof(configuration) == CONFIG_TOTAL_BYTES,
 
 const uint8_t *tud_descriptor_device_cb(void)
 {
-    device.bcdDevice = usb_microphone_rate() == AUDIO_USB_SAMPLE_RATE ? 0x0105 : 0x0104;
-#ifdef ESP_PLATFORM
-    if (usb_microphone_source_ready(AUDIO_SOURCE_SPEAKER)) device.bcdDevice = 0x0106;
-#endif
+    const audio_source_t source = usb_microphone_source();
+    const uint32_t rate = usb_microphone_rate();
+    const uint8_t rate_index = rate == 48000 ? 3 : rate == 32000 ? 2 : rate == 24000 ? 1 : 0;
+    const uint16_t version = usb_microphone_channels() == 2 ? 0x0130 : 0x0120;
+    device.bcdDevice = version + (source == AUDIO_SOURCE_SPEAKER ? 8 : 4 * source + rate_index);
     return (const uint8_t *)&device;
 }
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index;
+    const uint8_t channels = usb_microphone_channels();
+    const uint8_t channel_map = channels == 2 ? AUDIO_CHANNEL_CONFIG_FRONT_LEFT | AUDIO_CHANNEL_CONFIG_FRONT_RIGHT : 0;
+    const size_t input_terminal = TUD_CONFIG_DESC_LEN + TUD_AUDIO_DESC_IAD_LEN + TUD_AUDIO_DESC_STD_AC_LEN +
+        TUD_AUDIO_DESC_CS_AC_LEN + TUD_AUDIO_DESC_CLK_SRC_LEN;
+    const size_t streaming = input_terminal + TUD_AUDIO_DESC_INPUT_TERM_LEN + TUD_AUDIO_DESC_OUTPUT_TERM_LEN +
+        2 * TUD_AUDIO_DESC_STD_AS_INT_LEN;
+    configuration[input_terminal + offsetof(audio_desc_input_terminal_t, bNrChannels)] = channels;
+    configuration[input_terminal + offsetof(audio_desc_input_terminal_t, bmChannelConfig)] = channel_map;
+    configuration[streaming + offsetof(audio_desc_cs_as_interface_t, bNrChannels)] = channels;
+    configuration[streaming + offsetof(audio_desc_cs_as_interface_t, bmChannelConfig)] = channel_map;
     const size_t packet_size_offset = TUD_CONFIG_DESC_LEN + MIC_DESCRIPTOR_BYTES -
         TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN - TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN + 4;
-    configuration[packet_size_offset] = usb_microphone_rate() * 2u / 1000u;
+    configuration[packet_size_offset] = usb_microphone_rate() * channels * 2u / 1000u;
 #ifdef ESP_PLATFORM
     // Keep the WebUSB interface number fixed and expose the tail only in speaker mode.
     const bool speaker = usb_microphone_source_ready(AUDIO_SOURCE_SPEAKER);

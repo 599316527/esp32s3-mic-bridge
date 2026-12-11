@@ -1,9 +1,9 @@
 #include <string.h>
 #include "audio_protocol.h"
 #include "device_identity.h"
+#include "usb_microphone.h"
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
-#include "usb_microphone.h"
 #endif
 #include "tusb.h"
 #include "usb_audio_link.h"
@@ -16,6 +16,10 @@
 #define USB_DEVICE_NAME_REQUEST 0x45
 #define USB_DEVICE_RESTART_REQUEST 0x46
 #define USB_STREAM_REQUEST 0x47
+#define USB_AUDIO_PROFILE_REQUEST 0x48
+#define USB_AUDIO_CHANNELS_REQUEST 0x49
+#define USB_AUDIO_STORE_REQUEST 0x4a
+#define USB_AUDIO_SEGMENTS_REQUEST 0x4b
 #define USB_AUDIO_HEADER_SIZE 12
 
 static stream_result_t last_result;
@@ -64,13 +68,52 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
     case USB_AUDIO_STATUS_REQUEST:
         if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
         if (stage != CONTROL_STAGE_SETUP) return true;
-#ifdef ESP_PLATFORM
         if (usb_microphone_source_ready(AUDIO_SOURCE_USB)) {
             audio_stream_set_connected(AUDIO_SOURCE_USB, true);
         }
-#endif
-        audio_protocol_status(status, last_result, 0, true, AUDIO_SOURCE_USB);
+        audio_protocol_status(status, last_result, 0, usb_microphone_source_ready(AUDIO_SOURCE_USB),
+                              AUDIO_SOURCE_USB);
         return tud_control_xfer(rhport, request, status, sizeof(status));
+    case USB_AUDIO_PROFILE_REQUEST: {
+        static uint8_t profile[AUDIO_PROFILE_SIZE];
+        if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
+        if (stage != CONTROL_STAGE_SETUP) return true;
+        audio_protocol_profile(profile, AUDIO_SOURCE_USB);
+        return tud_control_xfer(rhport, request, profile, sizeof(profile));
+    }
+    case USB_AUDIO_CHANNELS_REQUEST: {
+        static uint8_t channels;
+        if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
+        if (stage != CONTROL_STAGE_SETUP) return true;
+        channels = AUDIO_FORMAT_CHANNELS(audio_stream_format(AUDIO_SOURCE_USB));
+        return tud_control_xfer(rhport, request, &channels, sizeof(channels));
+    }
+    case USB_AUDIO_SEGMENTS_REQUEST: {
+        static uint8_t segments[OFFLINE_SEGMENTS_SIZE];
+        if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
+        if (stage != CONTROL_STAGE_SETUP) return true;
+        return tud_control_xfer(rhport, request, segments, audio_protocol_store_segments(request->wValue, segments));
+    }
+    case USB_AUDIO_STORE_REQUEST: {
+        static uint8_t space[OFFLINE_STATUS_SIZE];
+        static uint8_t request_data[9];
+        if (request->wIndex != USB_AUDIO_LINK_INTERFACE || request->wValue != 0) return false;
+        if (request->bmRequestType == 0xc1) {
+            if (stage != CONTROL_STAGE_SETUP) return true;
+            if (usb_microphone_source_ready(AUDIO_SOURCE_USB)) {
+                audio_stream_set_connected(AUDIO_SOURCE_USB, true);
+            }
+            audio_protocol_store_status(AUDIO_SOURCE_USB, space);
+            return tud_control_xfer(rhport, request, space, sizeof(space));
+        }
+        if (request->bmRequestType != 0x41 || (request->wLength != 1 && request->wLength != sizeof(request_data))) return false;
+        if (stage == CONTROL_STAGE_SETUP) return tud_control_xfer(rhport, request, request_data, request->wLength);
+        if (stage == CONTROL_STAGE_DATA) {
+            audio_stream_set_connected(AUDIO_SOURCE_USB, true);
+            audio_protocol_store_command(AUDIO_SOURCE_USB, request_data, request->wLength);
+        }
+        return true;
+    }
     case USB_AUDIO_VERSION_REQUEST: {
         if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE) return false;
         if (stage != CONTROL_STAGE_SETUP) return true;
@@ -117,7 +160,6 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
         if (stage == CONTROL_STAGE_ACK) audio_protocol_request_restart();
         return true;
     }
-#ifdef ESP_PLATFORM
     case USB_STREAM_REQUEST: {
         static uint8_t requests;
         if (request->wIndex != USB_AUDIO_LINK_INTERFACE || request->wValue != 0) return false;
@@ -140,7 +182,6 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
         if (stage != CONTROL_STAGE_SETUP) return true;
         if (audio_stream_select_source(AUDIO_SOURCE_USB) != STREAM_OK) return false;
         return tud_control_status(rhport, request);
-#endif
     default:
         return false;
     }
@@ -159,6 +200,12 @@ void tud_vendor_rx_cb(uint8_t itf, const uint8_t *frame, uint16_t size)
         last_result = STREAM_INVALID;
         return;
     }
-    last_result = audio_stream_append(AUDIO_SOURCE_USB, audio_protocol_read32(frame),
-        audio_protocol_read32(frame + 4), frame + USB_AUDIO_HEADER_SIZE, payload);
+    const uint32_t session = audio_protocol_read32(frame);
+    const uint32_t offset = audio_protocol_read32(frame + 4);
+    if (session == OFFLINE_USB_SESSION) {
+        audio_stream_set_connected(AUDIO_SOURCE_USB, true);
+        audio_protocol_store_data(AUDIO_SOURCE_USB, offset, frame + USB_AUDIO_HEADER_SIZE, payload);
+    } else {
+        last_result = audio_stream_append(AUDIO_SOURCE_USB, session, offset, frame + USB_AUDIO_HEADER_SIZE, payload);
+    }
 }

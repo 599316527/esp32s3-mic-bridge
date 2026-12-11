@@ -1,19 +1,16 @@
-import { useId, useState } from "react";
-import type { FormEvent } from "react";
+import { useId } from "react";
 import {
-  IconBluetooth, IconCircleArrowUp, IconDevices, IconLoader2, IconPencil, IconPower, IconRefresh, IconTrash, IconUsb, IconX,
+  IconBluetooth, IconCircleArrowUp, IconDevices, IconLoader2, IconPlugConnectedX, IconPower, IconRefresh, IconUsb, IconX,
 } from "@tabler/icons-react";
 import { Button } from "./components/ui/button";
 import { ButtonGroup } from "./components/ui/button-group";
-import { Input } from "./components/ui/input";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
-import { deviceNamePrefix, deviceSuffixMax, validDeviceSuffix } from "./device-name";
+import { DeviceEditDialog } from "./device-edit-dialog";
 import type { Device } from "./devices";
 import type { FirmwareVersions } from "./firmware-version";
 import { messages } from "./i18n";
 import { player } from "./player";
-import { localizedMessage } from "./ui-error";
 
 function DeviceStatus({ device, versions }: { device: Device; versions: FirmwareVersions | undefined }) {
   if (device.state === "restarting") return messages.deviceRestart.restarting;
@@ -25,7 +22,7 @@ function DeviceStatus({ device, versions }: { device: Device; versions: Firmware
   const upgradeLabel = needsUpgrade ? messages.firmwareUpgrade(latest) : undefined;
   return (
     <>
-      {device.sampleRate !== undefined && <span>{messages.deviceAudioFormat(device.sampleRate)}</span>}
+      {device.sampleRate !== undefined && <span>{messages.deviceAudioFormat(device.sampleRate, device.channels ?? 1)}</span>}
       <span className="shrink-0">· {version ? `v${version}` : messages.firmwareVersionUnknown}</span>
       {upgradeLabel && (
         <span className="device-upgrade" role="img" aria-label={upgradeLabel} title={upgradeLabel}>
@@ -36,68 +33,21 @@ function DeviceStatus({ device, versions }: { device: Device; versions: Firmware
   );
 }
 
-function DeviceRow({ device, versions, issue, busy }: {
+function DeviceRow({ device, versions, busy, rateBusy, transferring }: {
   device: Device;
   versions: FirmwareVersions | undefined;
-  issue: string | undefined;
   busy: boolean;
+  rateBusy: boolean;
+  transferring: boolean;
 }) {
-  const [suffix, setSuffix] = useState<string>();
-  const [composingSuffix, setComposingSuffix] = useState<string>();
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState("");
-  const errorId = useId();
   const Icon = device.kind === "usb" ? IconUsb : IconBluetooth;
-  const rename = messages.deviceRename;
-  const renameAction = rename.action(device.name);
   const restart = messages.deviceRestart;
   const restartAction = restart.action(device.name);
   const restarting = device.state === "restarting";
-  const canRestart = device.state === "online" && device.supportsRestart && !saving;
+  const canRestart = !transferring && device.state === "online" && device.supportsRestart;
+  const canDisconnect = !transferring && device.state !== "connecting" && !restarting;
   const restartHint = restarting ? restart.restarting : device.state === "connecting" ? messages.reconnecting :
     device.state === "offline" ? restart.offline : !device.supportsRestart ? restart.unavailable : restartAction;
-  const allowed = device.state === "online" && device.suffix !== undefined && !busy;
-  const canSave = allowed && !saving && composingSuffix === undefined && !!suffix && suffix !== device.suffix;
-  const renameDisabledReason = restarting ? restart.restarting : device.state === "connecting" ? messages.reconnecting :
-    device.state === "offline" ? rename.offline : device.suffix === undefined ? rename.unavailable :
-      busy ? rename.busy : suffix !== undefined ? rename.editing : undefined;
-  const renameButton = (
-    <Button type="button" size="icon" variant="ghost" aria-label={renameAction}
-      disabled={!!renameDisabledReason} onClick={() => {
-        setSaved(false);
-        setError("");
-        setComposingSuffix(undefined);
-        setSuffix(device.suffix);
-      }}>
-      <IconPencil aria-hidden="true" />
-    </Button>
-  );
-
-  function updateSuffix(value: string): void {
-    if (value !== "" && !validDeviceSuffix(value)) {
-      setError(rename.invalid);
-      return;
-    }
-    setSuffix(value);
-    setError("");
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    if (!canSave || !suffix) return;
-    setSaving(true);
-    setError("");
-    try {
-      await player.renameDevice(device.id, suffix);
-      setSuffix(undefined);
-      setSaved(true);
-    } catch (cause) {
-      setError(localizedMessage(cause, rename.failed));
-    } finally {
-      setSaving(false);
-    }
-  }
 
   return (
     <li className="py-2">
@@ -106,7 +56,6 @@ function DeviceRow({ device, versions, issue, busy }: {
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold" title={device.name}>{device.name}</p>
           <p className="device-status"><DeviceStatus device={device} versions={versions} /></p>
-          {issue && <p className="mt-1 text-xs text-destructive" role="alert">{issue}</p>}
         </div>
         {device.state === "offline" && (
           <Button type="button" size="icon" variant="ghost" aria-label={messages.reconnect(device.name)}
@@ -114,17 +63,7 @@ function DeviceRow({ device, versions, issue, busy }: {
             <IconRefresh aria-hidden="true" />
           </Button>
         )}
-        <Tooltip>
-          {renameDisabledReason ? (
-            <TooltipTrigger asChild>
-              <span tabIndex={0} role="group" aria-label={renameAction}
-                className="inline-flex shrink-0 cursor-not-allowed rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-                {renameButton}
-              </span>
-            </TooltipTrigger>
-          ) : <TooltipTrigger asChild>{renameButton}</TooltipTrigger>}
-          <TooltipContent>{(renameDisabledReason ?? renameAction).replace(/[.。]$/, "")}</TooltipContent>
-        </Tooltip>
+        <DeviceEditDialog device={device} busy={busy} rateBusy={rateBusy} />
         <Tooltip>
           <TooltipTrigger asChild>
             <span className="inline-flex shrink-0 rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -138,39 +77,20 @@ function DeviceRow({ device, versions, issue, busy }: {
           </TooltipTrigger>
           <TooltipContent>{restartHint}</TooltipContent>
         </Tooltip>
-        <Button type="button" size="icon" variant="ghost" aria-label={messages.removeDevice(device.name)}
-          title={messages.removeDevice(device.name)} disabled={device.state === "connecting" || restarting || saving}
-          onClick={() => void player.removeDevice(device.id)}>
-          <IconTrash aria-hidden="true" />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="inline-flex shrink-0 rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              tabIndex={canDisconnect ? undefined : 0}>
+              <Button type="button" size="icon" variant="ghost" aria-label={messages.disconnectDevice}
+                aria-description={device.name} disabled={!canDisconnect}
+                onClick={() => void player.removeDevice(device.id)}>
+                <IconPlugConnectedX aria-hidden="true" />
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{messages.disconnectDevice}</TooltipContent>
+        </Tooltip>
       </div>
-      {suffix !== undefined && (
-        <form className="device-rename" onSubmit={event => void save(event)}>
-          <div className="device-rename-input">
-            <span aria-hidden="true">{deviceNamePrefix}</span>
-            <Input type="text" aria-label={rename.suffix} aria-invalid={!!error}
-              aria-describedby={error ? errorId : undefined} autoFocus
-              autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={deviceSuffixMax}
-              value={composingSuffix ?? suffix} disabled={saving || !allowed}
-              onCompositionStart={event => setComposingSuffix(event.currentTarget.value)}
-              onCompositionEnd={event => {
-                setComposingSuffix(undefined);
-                updateSuffix(event.currentTarget.value);
-              }}
-              onChange={event => {
-                const { value } = event.currentTarget;
-                if (composingSuffix !== undefined) setComposingSuffix(value);
-                else updateSuffix(value);
-              }} />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" disabled={saving} onClick={() => setSuffix(undefined)}>{rename.cancel}</Button>
-            <Button type="submit" disabled={!canSave}>{rename.save}</Button>
-          </div>
-          {error && <p id={errorId} className="text-sm text-destructive" role="alert">{error}</p>}
-        </form>
-      )}
-      {saved && <p className="mt-1 text-xs text-muted-foreground" role="status">{device.board === "esp32s3" ? rename.savedBluetooth : rename.saved}</p>}
     </li>
   );
 }
@@ -185,6 +105,7 @@ export function DeviceControls({ state, versions }: { state: PlayerState; versio
   const summary = state.devices.length ? messages.deviceCount(online, state.devices.length) : messages.manageDevices;
   const latest = versions?.version;
   const busy = state.phase === "playing" || state.phase === "preloading" || state.controlling;
+  const rateBusy = state.controlling || state.phase === "playing" || state.phase === "paused";
 
   return (
     <Sheet>
@@ -214,7 +135,7 @@ export function DeviceControls({ state, versions }: { state: PlayerState; versio
             </Button>
           </SheetClose>
         </header>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {state.mode !== "offline" && <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span id={connectLabelId} className="text-sm font-medium text-muted-foreground">{messages.connectMoreDevices}</span>
           <ButtonGroup className="grid min-w-0 grid-cols-[minmax(0,max-content)_minmax(0,max-content)]" aria-labelledby={connectLabelId}>
             <Button type="button" size="xs" className="connection-bluetooth-button h-auto min-h-8 whitespace-normal"
@@ -230,14 +151,13 @@ export function DeviceControls({ state, versions }: { state: PlayerState; versio
               {messages.connectUsb}
             </Button>
           </ButtonGroup>
-        </div>
-        {state.connectionError && !state.devices.some(device => device.error === state.connectionError) &&
-          <p className="text-sm text-destructive" role="alert">{state.connectionError}</p>}
+        </div>}
         {state.devices.length === 0 ? <p className="text-sm text-muted-foreground">{messages.noDevices}</p> : (
           <TooltipProvider delayDuration={250}>
             <ul className="divide-y divide-border">
               {state.devices.map(device => <DeviceRow key={device.id} device={device} versions={versions}
-                issue={device.error || state.streamErrors.get(device.id)} busy={busy} />)}
+                busy={busy} rateBusy={rateBusy}
+                transferring={state.mode === "offline" && state.controlling} />)}
             </ul>
           </TooltipProvider>
         )}

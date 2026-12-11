@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -16,9 +17,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const cliVersion = "0.2.0"
+const cliVersion = "0.2.4"
 
 var usbID = regexp.MustCompile(`^[0-9A-F]{12}$`)
+var deviceSuffix = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,16}$`)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -71,6 +73,46 @@ func rootCommand() *cobra.Command {
 	root.AddCommand(&cobra.Command{Use: "pair <bt|usb> <device-id>", Short: "Remember a discovered device for this transport", Args: cobra.ExactArgs(2), RunE: pairDevice})
 	root.AddCommand(&cobra.Command{Use: "connect <bt|usb> [device-id]", Short: "Open a persistent device connection", Args: cobra.RangeArgs(1, 2), RunE: connectDevice})
 	root.AddCommand(&cobra.Command{Use: "_serve <bt|usb> <device-id>", Hidden: true, Args: cobra.ExactArgs(2), RunE: serveDevice})
+	root.AddCommand(&cobra.Command{Use: "rename <suffix>", Short: "Save the connected device's name suffix",
+		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+			defer cancel()
+			if _, err := daemonRequest(ctx, request{Command: "rename", ID: selectedID, Suffix: args[0]}); err != nil {
+				return err
+			}
+			cmd.Printf("Saved MicBridge-%s. Restart the device to update its system names.\n", args[0])
+			return nil
+		}})
+	root.AddCommand(&cobra.Command{Use: "sample-rate <16000|24000|32000|48000>", Short: "Set the microphone sample rate for the active transport",
+		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			rate, err := strconv.ParseUint(args[0], 10, 32)
+			if err != nil || !validSampleRate(uint32(rate)) {
+				return errors.New("sample rate must be 16000, 24000, 32000, or 48000 Hz")
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+			defer cancel()
+			reply, err := daemonRequest(ctx, request{Command: "sample-rate", ID: selectedID, Rate: uint32(rate)})
+			if err != nil {
+				return err
+			}
+			printStatus(cmd, reply)
+			return nil
+		}})
+	root.AddCommand(&cobra.Command{Use: "channels <1|2>", Short: "Set the microphone channel count for the active transport",
+		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			channels, err := strconv.ParseUint(args[0], 10, 8)
+			if err != nil || (channels != 1 && channels != 2) {
+				return errors.New("channel count must be 1 or 2")
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+			defer cancel()
+			reply, err := daemonRequest(ctx, request{Command: "channels", ID: selectedID, Channels: uint8(channels)})
+			if err != nil {
+				return err
+			}
+			printStatus(cmd, reply)
+			return nil
+		}})
 	for _, action := range []struct{ name, help string }{
 		{"status", "Show the attached device, firmware and audio state"},
 		{"pause", "Pause audio output"}, {"resume", "Resume audio output"}, {"stop", "Stop audio output"},
@@ -95,7 +137,7 @@ func rootCommand() *cobra.Command {
 				return nil
 			}})
 	}
-	stream := &cobra.Command{Use: "stream <audio.wav>", Aliases: []string{"push"}, Short: "Stream a mono PCM16 WAV to the device microphone", Args: cobra.ExactArgs(1),
+	stream := &cobra.Command{Use: "stream <audio.wav>", Aliases: []string{"push"}, Short: "Stream a PCM16 WAV to the device microphone", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path, err := filepath.Abs(args[0])
 			if err != nil {
@@ -110,6 +152,41 @@ func rootCommand() *cobra.Command {
 		}}
 	stream.Flags().Uint32Var(&preload, "preload", 3, "preload duration in seconds (3–30)")
 	root.AddCommand(stream)
+	var downloadRate uint32
+	var downloadChannels uint8
+	var appendDownload, overwriteDownload bool
+	download := &cobra.Command{Use: "download <audio.wav> [audio.wav ...]", Short: "Write PCM16 WAV files to the device for offline playback",
+		Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			if appendDownload && overwriteDownload {
+				return errors.New("choose either --append or --overwrite")
+			}
+			if !validSampleRate(downloadRate) || (downloadChannels != 1 && downloadChannels != 2) {
+				return errors.New("set --sample-rate to 16000, 24000, 32000, or 48000 and --channels to 1 or 2")
+			}
+			files := make([]string, 0, len(args))
+			for _, name := range args {
+				path, err := filepath.Abs(name)
+				if err != nil {
+					return err
+				}
+				files = append(files, path)
+			}
+			reply, err := daemonRequest(cmd.Context(), request{Command: "download", ID: selectedID,
+				Files: files, Rate: downloadRate, Channels: downloadChannels, Overwrite: overwriteDownload})
+			if report := reply.Download; report != nil && report.Count != 0 {
+				cmd.Printf("Saved %d file(s), %d PCM bytes. Device storage: %d/%d bytes used.\n",
+					report.Count, report.Bytes, report.Used, report.Capacity)
+				if report.Truncated != "" {
+					cmd.Printf("Saved the portion that fit: %s\n", report.Truncated)
+				}
+			}
+			return err
+		}}
+	download.Flags().Uint32Var(&downloadRate, "sample-rate", 0, "WAV sample rate in Hz")
+	download.Flags().Uint8Var(&downloadChannels, "channels", 0, "WAV channel count (1 or 2)")
+	download.Flags().BoolVar(&appendDownload, "append", false, "Append to stored audio (default)")
+	download.Flags().BoolVar(&overwriteDownload, "overwrite", false, "Replace all stored audio")
+	root.AddCommand(download)
 	return root
 }
 
@@ -119,8 +196,8 @@ func printStatus(cmd *cobra.Command, r response) {
 		version = "unknown"
 	}
 	s := r.Status
-	cmd.Printf("%s %s\tfirmware %s\t%s\t%d Hz\t%d/%d bytes played\t%d underruns\tUSB capture %t\n",
-		r.Target.Transport, r.Target.ID, version, s.State, s.SampleRate, s.Played, s.Total, s.Underruns, s.Capture)
+	cmd.Printf("%s %s\tfirmware %s\t%s\t%d Hz, %d ch\t%d/%d bytes played\t%d underruns\tUSB capture %t\n",
+		r.Target.Transport, r.Target.ID, version, s.State, s.SampleRate, s.Channels, s.Played, s.Total, s.Underruns, s.Capture)
 }
 
 func showDevices(cmd *cobra.Command, args []string) error {

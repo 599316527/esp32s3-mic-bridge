@@ -7,11 +7,37 @@ void stream_core_init(stream_core_t *stream, uint8_t *data, size_t capacity)
     *stream = (stream_core_t){
         .data = data,
         .capacity = capacity,
-        .sample_rate = AUDIO_SAMPLE_RATE,
+        .format = AUDIO_DEFAULT_FORMAT,
         .prefill_seconds = AUDIO_MIN_PREFILL_SECONDS,
         .prefill_bytes = AUDIO_PREFILL_BYTES,
         .error = "",
     };
+}
+
+bool stream_core_valid_format(uint32_t format)
+{
+    const uint32_t channels = AUDIO_FORMAT_CHANNELS(format);
+    return (channels == 1 || channels == 2) && stream_core_valid_sample_rate(AUDIO_FORMAT_RATE(format));
+}
+
+bool stream_core_valid_sample_rate(uint32_t rate)
+{
+    return rate == 16000 || rate == 24000 || rate == 32000 || rate == 48000;
+}
+
+bool stream_core_playback_requested(const stream_core_t *stream)
+{
+    return stream->state == STREAM_ARMED || stream->state == STREAM_PLAYING ||
+        stream->state == STREAM_PAUSED ||
+        (stream->state == STREAM_BUFFERING && stream->playback_requested);
+}
+
+void stream_core_set_format(stream_core_t *stream, uint32_t format)
+{
+    stream->format = format;
+    const size_t frame_bytes = 2u * AUDIO_FORMAT_CHANNELS(format);
+    const size_t prefill = AUDIO_FORMAT_RATE(format) * frame_bytes * stream->prefill_seconds;
+    stream->prefill_bytes = prefill < stream->capacity ? prefill : stream->capacity;
 }
 
 stream_result_t stream_core_set_prefill_seconds(stream_core_t *stream, uint32_t seconds)
@@ -24,13 +50,14 @@ stream_result_t stream_core_set_prefill_seconds(stream_core_t *stream, uint32_t 
         return STREAM_CONFLICT;
     }
     stream->prefill_seconds = seconds;
-    stream->prefill_bytes = stream->sample_rate * 2u * seconds;
+    stream_core_set_format(stream, stream->format);
     return STREAM_OK;
 }
 
-stream_result_t stream_core_begin(stream_core_t *stream, uint32_t total, uint32_t sample_rate)
+stream_result_t stream_core_begin(stream_core_t *stream, uint32_t total, uint32_t format)
 {
-    if (total == 0 || total % 2 != 0 || total > INT32_MAX) {
+    if (!stream_core_valid_format(format) || total == 0 ||
+        total % (2u * AUDIO_FORMAT_CHANNELS(format)) != 0 || total > INT32_MAX) {
         return STREAM_INVALID;
     }
     if (stream->state == STREAM_PLAYING || stream->state == STREAM_ARMED ||
@@ -38,8 +65,7 @@ stream_result_t stream_core_begin(stream_core_t *stream, uint32_t total, uint32_
         return STREAM_CONFLICT;
     }
     stream->session++;
-    stream->sample_rate = sample_rate;
-    stream->prefill_bytes = sample_rate * 2u * stream->prefill_seconds;
+    stream_core_set_format(stream, format);
     stream->total = total;
     stream->received = stream->played = stream->underruns = 0;
     stream->head = stream->buffered = 0;

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { Toast } from "radix-ui";
 import {
   closestCenter, DndContext, KeyboardSensor, pointerWithin, PointerSensor, useSensor, useSensors,
 } from "@dnd-kit/core";
@@ -10,8 +9,8 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  IconAlertTriangle, IconBluetooth, IconBrandGithub, IconBroadcast, IconChevronDown,
-  IconDeviceLaptop, IconDevices, IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled,
+  IconBluetooth, IconBrandGithub, IconBroadcast, IconChevronDown,
+  IconDeviceLaptop, IconDevices, IconDownload, IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled,
   IconPlus, IconTrash, IconUsb,
 } from "@tabler/icons-react";
 import type { ConnectionKind } from "./api";
@@ -22,10 +21,15 @@ import { Button } from "./components/ui/button";
 import { ButtonGroup } from "./components/ui/button-group";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
+import { FileName } from "./file-name";
+import { feedback } from "./feedback";
+import { FeedbackHost } from "./feedback-host";
 import { FirmwareButton } from "./firmware-dialog";
 import { readBundledFirmwareVersions, type FirmwareVersions } from "./firmware-version";
+import { formatDuration, formatStorage } from "./format";
 import { HelpAccordion } from "./help-accordion";
 import { language, messages } from "./i18n";
+import { OfflinePage } from "./offline-page";
 import { player } from "./player";
 import type { Track } from "./player";
 import { SettingsButton } from "./settings-button";
@@ -33,8 +37,6 @@ import { Waveform } from "./waveform";
 
 type PlayerState = ReturnType<typeof player.snapshot>;
 const detectTrack: CollisionDetection = args => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args);
-const storageUnits = [[1e9, "GB"], [1e6, "MB"], [1e3, "KB"]] as const;
-const storageNumber = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
 
 function Brand({ intro }: { intro?: string }) {
   return (
@@ -48,16 +50,6 @@ function Brand({ intro }: { intro?: string }) {
       </div>
     </div>
   );
-}
-
-function formatDuration(duration: number): string {
-  const seconds = Math.floor(duration);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-function formatStorage(bytes: number): string {
-  const [scale, unit] = storageUnits.find(([threshold]) => bytes >= threshold) ?? [1, "B"];
-  return `${storageNumber.format(bytes / scale)} ${unit}`;
 }
 
 function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
@@ -80,7 +72,7 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
       >
         <IconGripVertical aria-hidden="true" />
       </Button>
-      <span className="track-name" title={track.file.name}>{track.file.name}</span>
+      <FileName className="track-name" name={track.file.name} />
       <span className="track-duration">
         {waveform && (
           <>
@@ -109,7 +101,7 @@ function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
 
 function App() {
   const state = useSyncExternalStore(player.subscribe, player.snapshot);
-  const [connectionTab, setConnectionTab] = useState<ConnectionKind>("bluetooth");
+  const [connectionTab, setConnectionTab] = useState<ConnectionKind | "offline">("bluetooth");
   const [firmwareVersions, setFirmwareVersions] = useState<FirmwareVersions | null>();
   const bundledVersion = firmwareVersions?.version;
   const filePicker = useRef<HTMLInputElement>(null);
@@ -148,16 +140,20 @@ function App() {
   const online = state.devices.some(device => device.state === "online");
   const connecting = state.choosing !== undefined;
   const connectDevice = (kind: ConnectionKind): void => {
-    if (bundledVersion) void player.connect(kind, bundledVersion);
+    if (bundledVersion) void player.connect(kind, bundledVersion, connectionTab === "offline" ? "offline" : "stream");
   };
   const playing = state.phase === "playing";
+  const underrun = playing && !!state.progress?.underrun;
+  useEffect(() => {
+    if (underrun) feedback.toast("warning", messages.errors.underrun);
+  }, [underrun]);
   const loading = online && state.phase === "preloading";
   const playbackAction = playing ? messages.pause : messages.stream;
   const add = () => filePicker.current?.click();
   const trackName = (id: number | string) => state.tracks.find(track => track.id === id)?.file.name ?? String(id);
 
-  if (!state.entered) {
-    const connectionError = state.connectionKind === connectionTab ? state.connectionError : "";
+  const offlineDevice = state.mode === "offline" ? state.devices[0] : undefined;
+  if (!state.entered || state.mode === "offline" && !offlineDevice) {
     return (
       <main className="connect-screen">
         <header className="connect-actions">
@@ -174,14 +170,17 @@ function App() {
           <Tabs
             className="connection-tabs"
             value={connectionTab}
-            onValueChange={value => setConnectionTab(value === "usb" ? "usb" : "bluetooth")}
+            onValueChange={value => setConnectionTab(value === "offline" ? "offline" : value === "usb" ? "usb" : "bluetooth")}
           >
-            <TabsList aria-label={messages.connectionScenario}>
-              <TabsTrigger value="bluetooth" disabled={connecting}>
+            <TabsList className="grid-cols-3" aria-label={messages.connectionScenario}>
+              <TabsTrigger value="bluetooth" className="px-1 sm:px-3" disabled={connecting}>
                 <IconDevices aria-hidden="true" />{messages.bluetoothTab}
               </TabsTrigger>
-              <TabsTrigger value="usb" disabled={connecting}>
+              <TabsTrigger value="usb" className="px-1 sm:px-3" disabled={connecting}>
                 <IconDeviceLaptop aria-hidden="true" />{messages.usbTab}
+              </TabsTrigger>
+              <TabsTrigger value="offline" className="px-1 sm:px-3" disabled={connecting}>
+                <IconDownload aria-hidden="true" />{messages.offlineTab}
               </TabsTrigger>
             </TabsList>
             <TabsContent value="bluetooth" className="connection-panel">
@@ -207,6 +206,35 @@ function App() {
                 <ConnectionDemo />
               </div>
             </TabsContent>
+            <TabsContent value="offline" className="connection-panel">
+              <figure className="connection-illustration offline-routing">
+                <img src="/illustrations/offline-routing.webp" width="2172" height="724" alt={messages.offlineFlowAlt} />
+                <span className="offline-step offline-step-download" aria-hidden="true">{messages.offlineDownloadStep}</span>
+                <span className="offline-step offline-step-play" aria-hidden="true">{messages.offlinePlayStep}</span>
+              </figure>
+              <ButtonGroup>
+                <Button type="button" size="lg" className="min-h-11" disabled={connecting || !bundledVersion}
+                  onClick={() => connectDevice("usb")}>
+                  <IconUsb aria-hidden="true" />
+                  {connecting ? messages.connecting : messages.connectUsb}
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" size="icon-lg" className="h-11 w-9 split-trigger"
+                      aria-label={messages.offlineConnectionOptions} disabled={connecting || !bundledVersion}>
+                      <IconChevronDown aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem onSelect={() => connectDevice("bluetooth")}>
+                        <IconBluetooth aria-hidden="true" />{messages.connectBluetooth}
+                      </DropdownMenuItem>
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </ButtonGroup>
+            </TabsContent>
             <TabsContent value="usb" className="connection-panel">
               <img
                 className="connection-illustration"
@@ -227,15 +255,19 @@ function App() {
               </Button>
             </TabsContent>
           </Tabs>
-          {connectionError && <p className="feedback" role="alert">{connectionError}</p>}
         </div>
         <HelpAccordion />
       </main>
     );
   }
 
+  if (offlineDevice) {
+    return <OfflinePage key={offlineDevice.id} device={offlineDevice} tracks={state.tracks} controlling={state.controlling}
+      brand={<Brand />} controls={<DeviceControls state={state} versions={firmwareVersions ?? undefined} />} />;
+  }
+
   return (
-    <Toast.Provider label={messages.toastNotifications}>
+    <>
       <input
         ref={filePicker} type="file" accept="audio/*" multiple hidden
         onChange={event => {
@@ -311,11 +343,8 @@ function App() {
             <SettingsButton state={state} />
           </div>
         </div>
-        <Toast.Viewport label={`${messages.toastNotifications} ({hotkey})`} className="toast-viewport" />
       </header>
       <main className={state.tracks.length ? "playlist-page" : "playlist-page is-empty"} aria-label={messages.playlist}>
-        {state.error && <p className="feedback" role="alert">{state.error}</p>}
-        {state.storageError && <p className="feedback" role="alert">{state.storageError}</p>}
         {loading && <span className="sr-only" role="status">{messages.preloading}</span>}
         {state.tracks.length === 0 ? (
           <>
@@ -346,18 +375,11 @@ function App() {
           </DndContext>
         )}
       </main>
-      {playing && state.progress?.underrun && (
-        <Toast.Root defaultOpen type="background"
-          className="toast-warning pointer-events-auto flex items-start gap-2 rounded-lg border px-4 py-3 text-sm shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-          <IconAlertTriangle size={20} className="shrink-0" aria-hidden="true" />
-          <Toast.Description>{messages.errors.underrun}</Toast.Description>
-        </Toast.Root>
-      )}
-    </Toast.Provider>
+    </>
   );
 }
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing application root");
 document.documentElement.lang = language;
-createRoot(root).render(<App />);
+createRoot(root).render(<><App /><FeedbackHost /></>);

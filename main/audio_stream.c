@@ -1,16 +1,25 @@
 #include "audio_stream.h"
+#include "audio_protocol.h"
+#include "esp_timer.h"
 
+#include <stdatomic.h>
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "nvs.h"
 #include "usb_microphone.h"
 
 static stream_core_t stream;
 static audio_source_t owner;
 static audio_source_t selected_source;
 static audio_source_t previous_stream_source;
+static atomic_uint formats[] = { AUDIO_DEFAULT_FORMAT, AUDIO_FORMAT(AUDIO_USB_SAMPLE_RATE, 2),
+                                 AUDIO_FORMAT(AUDIO_USB_SAMPLE_RATE, 1), AUDIO_DEFAULT_FORMAT };
+static const char *const rate_keys[] = { "ble_rate", "usb_rate" };
+static nvs_handle_t rate_storage;
 static bool connected[AUDIO_SOURCE_SPEAKER];
+static int64_t last_usb_activity;
 static bool stopped;
 static bool disconnected_during_stream;
 static SemaphoreHandle_t mutex;
@@ -19,6 +28,17 @@ static uint8_t usb_packet_read;
 static uint8_t usb_packet_write;
 static uint8_t usb_packet_count;
 static portMUX_TYPE usb_queue_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool select_offline_format(void)
+{
+    const uint32_t format = offline_audio_format();
+    if (!format || connected[AUDIO_SOURCE_BLE] || connected[AUDIO_SOURCE_USB] ||
+        selected_source >= AUDIO_SOURCE_SPEAKER || audio_protocol_store_busy()) return false;
+    stream_core_stop(&stream);
+    selected_source = AUDIO_SOURCE_OFFLINE;
+    atomic_store(&formats[AUDIO_SOURCE_OFFLINE], format);
+    return true;
+}
 
 esp_err_t audio_stream_init(void)
 {
@@ -33,12 +53,48 @@ esp_err_t audio_stream_init(void)
         return ESP_ERR_NO_MEM;
     }
     stream_core_init(&stream, data, capacity);
+    const esp_err_t error = nvs_open("micbridge", NVS_READWRITE, &rate_storage);
+    if (error != ESP_OK) return error;
+    for (audio_source_t source = AUDIO_SOURCE_BLE; source <= AUDIO_SOURCE_USB; source++) {
+        uint32_t format;
+        if (nvs_get_u32(rate_storage, rate_keys[source], &format) != ESP_OK) continue;
+        if (stream_core_valid_sample_rate(format)) {
+            format = AUDIO_FORMAT(format, AUDIO_FORMAT_CHANNELS(audio_stream_format(source)));
+        }
+        if (stream_core_valid_format(format)) atomic_store(&formats[source], format);
+    }
+    stream_core_set_format(&stream, audio_stream_format(selected_source));
+    offline_audio_init(offline_board_flash());
+    select_offline_format();
     return ESP_OK;
 }
 
-void audio_stream_set_connected(audio_source_t source, bool online)
+void audio_stream_lock(void)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
+}
+
+void audio_stream_unlock(void)
+{
+    xSemaphoreGive(mutex);
+}
+
+bool audio_stream_prepare_store(void)
+{
+    if (selected_source == AUDIO_SOURCE_SPEAKER || selected_source == AUDIO_SOURCE_OFFLINE ||
+        stream_core_playback_requested(&stream)) return false;
+    stream_core_stop(&stream);
+    return true;
+}
+
+uint32_t audio_stream_format(audio_source_t source)
+{
+    return atomic_load(&formats[source]);
+}
+
+static bool set_connected(audio_source_t source, bool online)
+{
+    if (!online) audio_protocol_store_disconnect(source);
     if (connected[source] != online) {
         connected[source] = online;
         if (!online && owner == source && stream.playback_requested &&
@@ -49,8 +105,29 @@ void audio_stream_set_connected(audio_source_t source, bool online)
             stopped = false;
             disconnected_during_stream = false;
         }
+        return !online && (source != AUDIO_SOURCE_USB || usb_microphone_rate()) && select_offline_format();
     }
-    xSemaphoreGive(mutex);
+    return false;
+}
+
+void audio_stream_set_connected(audio_source_t source, bool online)
+{
+    audio_stream_lock();
+    const bool profile_changed = set_connected(source, online);
+    if (source == AUDIO_SOURCE_USB && online) last_usb_activity = esp_timer_get_time();
+    audio_stream_unlock();
+    if (profile_changed) usb_microphone_schedule_profile();
+}
+
+void audio_stream_toggle_offline(void)
+{
+    audio_stream_lock();
+    const bool profile_changed = select_offline_format();
+    if (selected_source == AUDIO_SOURCE_OFFLINE && !connected[AUDIO_SOURCE_BLE] && !connected[AUDIO_SOURCE_USB]) {
+        offline_audio_toggle();
+    }
+    audio_stream_unlock();
+    if (profile_changed) usb_microphone_schedule_profile();
 }
 
 stream_result_t audio_stream_select_source(audio_source_t source)
@@ -69,7 +146,9 @@ stream_result_t audio_stream_select_source(audio_source_t source)
         stream_core_stop(&stream);
         result = STREAM_OK;
     }
+    if (audio_protocol_store_busy() && changed) result = STREAM_CONFLICT;
     if (result == STREAM_OK && changed) {
+        offline_audio_pause();
         selected_source = source;
         stopped = false;
         disconnected_during_stream = false;
@@ -90,10 +169,17 @@ audio_source_t audio_stream_selected_source(void)
 audio_source_t audio_stream_toggle_speaker(void)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
+    if (audio_protocol_store_busy()) {
+        const audio_source_t source = selected_source;
+        xSemaphoreGive(mutex);
+        return source;
+    }
     if (selected_source == AUDIO_SOURCE_SPEAKER) {
         selected_source = previous_stream_source;
+        select_offline_format();
     } else {
         previous_stream_source = selected_source;
+        offline_audio_pause();
         selected_source = AUDIO_SOURCE_SPEAKER;
         stream_core_stop(&stream);
     }
@@ -108,19 +194,43 @@ audio_source_t audio_stream_toggle_speaker(void)
 stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    if (selected_source == AUDIO_SOURCE_SPEAKER) {
+    if (selected_source == AUDIO_SOURCE_SPEAKER || selected_source == AUDIO_SOURCE_OFFLINE ||
+        audio_protocol_store_busy()) {
         xSemaphoreGive(mutex);
         return STREAM_CONFLICT;
     }
     const audio_source_t previous_source = selected_source;
     stream_result_t result = STREAM_CONFLICT;
-    if (opcode == 6) {
+    const uint32_t current_format = audio_stream_format(source);
+    bool format_changed = false;
+    if (opcode == AUDIO_COMMAND_FORMAT || opcode == AUDIO_COMMAND_SAMPLE_RATE) {
+        const uint32_t format = opcode == AUDIO_COMMAND_SAMPLE_RATE && argument <= UINT16_MAX ?
+            AUDIO_FORMAT(argument, AUDIO_FORMAT_CHANNELS(current_format)) : argument;
+        if (!stream_core_valid_format(format) ||
+            (opcode == AUDIO_COMMAND_SAMPLE_RATE && argument > UINT16_MAX)) {
+            result = STREAM_INVALID;
+        } else if (selected_source == source && !stream_core_playback_requested(&stream)) {
+            if (format == current_format) {
+                result = STREAM_OK;
+            } else if (nvs_set_u32(rate_storage, rate_keys[source], format) == ESP_OK &&
+                       nvs_commit(rate_storage) == ESP_OK) {
+                stream_core_stop(&stream);
+                stream_core_set_format(&stream, format);
+                atomic_store(&formats[source], format);
+                format_changed = true;
+                result = STREAM_OK;
+            } else {
+                result = STREAM_INVALID;
+            }
+        }
+    } else if (opcode == 6) {
         result = stream_core_set_prefill_seconds(&stream, argument);
         if (result == STREAM_OK) selected_source = source;
-    } else if (opcode == 1) {
-        const uint32_t rate = source == AUDIO_SOURCE_USB ? AUDIO_USB_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
-        if (selected_source == source && usb_microphone_source_ready(source)) {
-            result = stream_core_begin(&stream, argument, rate);
+    } else if (opcode == 1 || opcode == AUDIO_COMMAND_BEGIN_STEREO) {
+        const uint32_t channels = opcode == 1 ? 1 : 2;
+        if (selected_source == source && usb_microphone_source_ready(source) &&
+            AUDIO_FORMAT_CHANNELS(current_format) == channels) {
+            result = stream_core_begin(&stream, argument, current_format);
             if (result == STREAM_OK) {
                 owner = source;
                 stopped = false;
@@ -143,7 +253,9 @@ stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint
     }
     const bool changed = previous_source != selected_source;
     xSemaphoreGive(mutex);
-    if (changed) usb_microphone_schedule_profile();
+    if (changed || format_changed) {
+        usb_microphone_schedule_profile();
+    }
     return result;
 }
 
@@ -151,7 +263,7 @@ stream_result_t audio_stream_append(audio_source_t source, uint32_t session, uin
                                     const uint8_t *data, size_t size)
 {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    const stream_result_t result = selected_source != AUDIO_SOURCE_SPEAKER &&
+    const stream_result_t result = selected_source < AUDIO_SOURCE_SPEAKER && !audio_protocol_store_busy() &&
         owner == source && session == stream.session ?
         stream_core_append(&stream, data, size, offset) : STREAM_CONFLICT;
     if (result != STREAM_OK && owner == source && session == stream.session &&
@@ -178,9 +290,10 @@ audio_indicator_status_t audio_stream_indicator_status(void)
     const audio_indicator_status_t status = {
         .stream = stream,
         .source = selected_source,
-        .connected = selected_source != AUDIO_SOURCE_SPEAKER && connected[selected_source],
+        .connected = selected_source < AUDIO_SOURCE_SPEAKER && connected[selected_source],
         .stopped = stopped,
         .disconnected_during_stream = disconnected_during_stream,
+        .offline_playing = selected_source == AUDIO_SOURCE_OFFLINE && offline_audio_is_playing(),
     };
     xSemaphoreGive(mutex);
     return status;
@@ -202,7 +315,24 @@ void audio_stream_clock(void)
 {
     uint8_t packet[AUDIO_MAX_PACKET_BYTES] = {0};
     xSemaphoreTake(mutex, portMAX_DELAY);
-    stream_core_render(&stream, packet, stream.sample_rate * 2u / 1000u);
+    bool profile_changed = false;
+    if (connected[AUDIO_SOURCE_USB] && esp_timer_get_time() - last_usb_activity > 90000000) {
+        profile_changed = set_connected(AUDIO_SOURCE_USB, false);
+    }
+    if (selected_source == AUDIO_SOURCE_OFFLINE) {
+        const uint32_t format = audio_stream_format(AUDIO_SOURCE_OFFLINE);
+        if (usb_microphone_source_ready(AUDIO_SOURCE_OFFLINE)) {
+            offline_audio_render(format, packet, AUDIO_FORMAT_RATE(format) * AUDIO_FORMAT_CHANNELS(format) * 2u / 1000u);
+            const uint32_t next = offline_audio_format();
+            if (next != format) {
+                atomic_store(&formats[AUDIO_SOURCE_OFFLINE], next);
+                profile_changed = true;
+            }
+        }
+    } else {
+        stream_core_render(&stream, packet,
+            AUDIO_FORMAT_RATE(stream.format) * AUDIO_FORMAT_CHANNELS(stream.format) * 2u / 1000u);
+    }
     if (stream.usb_active) {
         portENTER_CRITICAL(&usb_queue_mux);
         if (usb_packet_count == 8) {
@@ -215,6 +345,7 @@ void audio_stream_clock(void)
         portEXIT_CRITICAL(&usb_queue_mux);
     }
     xSemaphoreGive(mutex);
+    if (profile_changed) usb_microphone_schedule_profile();
 }
 
 void audio_stream_usb_read(uint8_t *output, size_t size)

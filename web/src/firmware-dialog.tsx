@@ -2,12 +2,13 @@ import { IconDeviceUsb } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 import { Button } from "./components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "./components/ui/dialog";
+import { feedback } from "./feedback";
 import type { FlashProgress } from "./firmware";
 import { picoBootDevice, type FirmwareVersions } from "./firmware-version";
 import { messages } from "./i18n";
+import { isDeviceSelectionCancelled } from "./ui-error";
 
-type FlashState = { readonly phase: "idle" | "selecting" | "preparing" | "success" }
-  | FlashProgress | { readonly phase: "error"; readonly message: string };
+type FlashState = { readonly phase: "idle" | "selecting" | "preparing" | "success" | "error" } | FlashProgress;
 
 export function FirmwareButton({ disabled, versions }: {
   readonly disabled: boolean;
@@ -33,6 +34,11 @@ export function FirmwareButton({ disabled, versions }: {
     let port: SerialPort | undefined;
     let device: USBDevice | undefined;
     let firmware: typeof import("./firmware") | undefined;
+    let writingStarted = false;
+    const update = (progress: FlashProgress) => {
+      if (progress.phase === "writing" || progress.phase === "verifying") writingStarted = true;
+      setState(progress);
+    };
     const preventClose = (event: BeforeUnloadEvent) => event.preventDefault();
     try {
       if (pico) device = await usb?.requestDevice({ filters: [picoBootDevice] });
@@ -42,20 +48,30 @@ export function FirmwareButton({ disabled, versions }: {
       const moduleUrl = new URL("./firmware.js", import.meta.url);
       const module: typeof import("./firmware") = await import(moduleUrl.href);
       firmware = module;
-      if (device && versions.pico) await module.flashPicoFirmware(device, versions.pico, setState);
-      if (port) await module.flashFirmware(port, versions.version, setState);
+      if (device && versions.pico) await module.flashPicoFirmware(device, versions.pico, update);
+      if (port) await module.flashFirmware(port, versions.version, update);
       setState({ phase: "success" });
+      feedback.toast("success", messages.flash.status.success);
     } catch (error) {
-      if (!port && !device && error instanceof DOMException && error.name === "NotFoundError") {
+      if (!port && !device && isDeviceSelectionCancelled(error)) {
         setState({ phase: "idle" });
-      } else if (firmware && error instanceof firmware.FlashError) {
-        if (error.cause !== undefined) console.warn(error);
-        setState({ phase: "error", message: error.message });
+        feedback.toast("info", messages.errors.deviceChooserCancelled);
       } else {
-        console.warn(error);
-        const message = !port && !device ? (pico ? messages.flash.picoSelectionFailed : messages.flash.portSelectionFailed) :
+        const localized = firmware && error instanceof firmware.FlashError;
+        if (!localized || error.cause !== undefined) console.warn(error);
+        const message = localized ? error.message :
+          !port && !device ? (pico ? messages.flash.picoSelectionFailed : messages.flash.portSelectionFailed) :
           !firmware ? messages.flash.moduleLoadFailed : messages.flash.writeFailed;
-        setState({ phase: "error", message });
+        setState({ phase: "error" });
+        if (writingStarted) {
+          feedback.alert({
+            title: messages.flash.failed,
+            message,
+            action: { label: messages.flash.retry, run: () => void start() },
+          });
+        } else {
+          feedback.toast("error", `${messages.flash.failed} ${message}`);
+        }
       }
     } finally {
       window.removeEventListener("beforeunload", preventClose);
@@ -106,12 +122,9 @@ export function FirmwareButton({ disabled, versions }: {
               width="2172" height="724" alt={messages.flash.illustrationAlt} />}
         </div>
         <p className="text-sm not-empty:mt-2" role="status">
-          {state.phase === "error" ? "" : state.phase === "selecting" && pico ? messages.flash.picoSelecting :
+          {state.phase === "error" || state.phase === "success" ? "" : state.phase === "selecting" && pico ? messages.flash.picoSelecting :
             messages.flash.status[state.phase]}{state.phase === "writing" && ` ${state.percent}%`}
         </p>
-        {state.phase === "error" && (
-          <p className="mt-2 text-sm break-words text-destructive" role="alert">{messages.flash.failed} {state.message}</p>
-        )}
         {state.phase === "writing" && (
           <progress className="firmware-progress" value={state.percent} max={100} aria-label={messages.flash.progress} />
         )}

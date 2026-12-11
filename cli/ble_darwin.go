@@ -18,14 +18,21 @@ type gattResult struct {
 
 type bleLink struct {
 	cbgo.PeripheralDelegateBase
-	central            cbgo.CentralManager
-	peer               cbgo.Peripheral
-	reply              chan gattResult
-	ready              chan struct{}
-	closeOnce          sync.Once
-	control, audio     cbgo.Characteristic
-	state, firmware    cbgo.Characteristic
-	hasFirmwareVersion bool
+	central                           cbgo.CentralManager
+	peer                              cbgo.Peripheral
+	reply                             chan gattResult
+	ready                             chan struct{}
+	closeOnce                         sync.Once
+	control, audio                    cbgo.Characteristic
+	state, firmware                   cbgo.Characteristic
+	name, audioProfile, audioChannels cbgo.Characteristic
+	store                             cbgo.Characteristic
+	ack                               cbgo.Characteristic
+	acks                              bleAckQueue
+	ackSubscribed                     bool
+	hasFirmwareVersion                bool
+	hasName, hasProfile, hasChannels  bool
+	hasStore                          bool
 }
 
 func connectBLE(ctx context.Context, id string) (*bleLink, error) {
@@ -38,7 +45,8 @@ func connectBLE(ctx context.Context, id string) (*bleLink, error) {
 		return nil, err
 	}
 	p := peers[0].peripheral
-	l := &bleLink{central: cm, peer: p, reply: make(chan gattResult, 1), ready: make(chan struct{}, 1)}
+	l := &bleLink{central: cm, peer: p, reply: make(chan gattResult, 1), ready: make(chan struct{}, 1),
+		acks: make(bleAckQueue, 1)}
 	cm.Connect(p, &cbgo.CentralManagerConnectOpts{})
 	if err := awaitConnection(ctx, delegate.connected); err != nil {
 		l.close()
@@ -80,7 +88,7 @@ func (l *bleLink) discover() error {
 		if _, err := l.await(); err != nil {
 			return fmt.Errorf("discover MicBridge BLE characteristics: %w", err)
 		}
-		var haveControl, haveAudio, haveState bool
+		var haveControl, haveAudio, haveState, haveAck bool
 		for _, characteristic := range found.Characteristics() {
 			switch strings.ToLower(characteristic.UUID().String()) {
 			case "83b90002-0c40-4b33-ae46-8a7b612bed12":
@@ -91,9 +99,27 @@ func (l *bleLink) discover() error {
 				l.state, haveState = characteristic, true
 			case "83b90005-0c40-4b33-ae46-8a7b612bed12":
 				l.firmware, l.hasFirmwareVersion = characteristic, true
+			case "83b90006-0c40-4b33-ae46-8a7b612bed12":
+				l.name, l.hasName = characteristic, true
+			case "83b90009-0c40-4b33-ae46-8a7b612bed12":
+				l.audioProfile, l.hasProfile = characteristic, true
+			case "83b9000b-0c40-4b33-ae46-8a7b612bed12":
+				l.audioChannels, l.hasChannels = characteristic, true
+			case bleStoreUUID:
+				l.store, l.hasStore = characteristic, true
+			case bleAckUUID:
+				l.ack, haveAck = characteristic, true
 			}
 		}
 		if haveControl && haveAudio && haveState {
+			if haveAck {
+				l.peer.SetNotify(true, l.ack)
+				_, err := l.await()
+				if err != nil && l.peer.State() != cbgo.PeripheralStateConnected {
+					return fmt.Errorf("subscribe to Bluetooth receive progress: %w", err)
+				}
+				l.ackSubscribed = err == nil && l.ack.IsNotifying()
+			}
 			return nil
 		}
 	}
@@ -126,6 +152,13 @@ func (l *bleLink) read(buf []byte, c cbgo.Characteristic) (int, error) {
 
 func (l *bleLink) status(buf []byte) (int, error) { return l.read(buf, l.state) }
 
+func (l *bleLink) audioAcks() <-chan audioStatus {
+	if l.ackSubscribed {
+		return l.acks
+	}
+	return nil
+}
+
 func (l *bleLink) version(buf []byte) (int, error) {
 	if !l.hasFirmwareVersion {
 		return 0, nil
@@ -134,10 +167,48 @@ func (l *bleLink) version(buf []byte) (int, error) {
 }
 
 func (l *bleLink) command(data []byte) error {
+	return l.writeWithResponse(data, l.control)
+}
+
+func (l *bleLink) profile(buf []byte) (int, error) {
+	if !l.hasProfile {
+		return 0, nil
+	}
+	return l.read(buf, l.audioProfile)
+}
+
+func (l *bleLink) channels(buf []byte) (int, error) {
+	if !l.hasChannels {
+		return 0, nil
+	}
+	return l.read(buf, l.audioChannels)
+}
+
+func (l *bleLink) readName(buf []byte) (int, error) {
+	if !l.hasName {
+		return 0, nil
+	}
+	return l.read(buf, l.name)
+}
+
+func (l *bleLink) writeName(data []byte) error { return l.writeWithResponse(data, l.name) }
+
+func (l *bleLink) storeStatus(buf []byte) (int, error) {
+	if !l.hasStore {
+		return 0, nil
+	}
+	return l.read(buf, l.store)
+}
+
+func (l *bleLink) storeCommand(data []byte) error {
+	return l.writeWithResponse(data, l.store)
+}
+
+func (l *bleLink) writeWithResponse(data []byte, c cbgo.Characteristic) error {
 	if l.peer.State() != cbgo.PeripheralStateConnected {
 		return errors.New("Bluetooth device disconnected")
 	}
-	l.peer.WriteCharacteristic(data, l.control, true)
+	l.peer.WriteCharacteristic(data, c, true)
 	_, err := l.await()
 	return err
 }
@@ -171,7 +242,17 @@ func (l *bleLink) DidDiscoverCharacteristics(_ cbgo.Peripheral, _ cbgo.Service, 
 }
 
 func (l *bleLink) DidUpdateValueForCharacteristic(_ cbgo.Peripheral, c cbgo.Characteristic, err error) {
+	if c == l.ack {
+		if err == nil {
+			l.acks.publish(c.Value())
+		}
+		return
+	}
 	l.reply <- gattResult{data: c.Value(), err: err}
+}
+
+func (l *bleLink) DidUpdateNotificationState(_ cbgo.Peripheral, _ cbgo.Characteristic, err error) {
+	l.reply <- gattResult{err: err}
 }
 
 func (l *bleLink) DidWriteValueForCharacteristic(_ cbgo.Peripheral, _ cbgo.Characteristic, err error) {

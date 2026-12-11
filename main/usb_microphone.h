@@ -1,9 +1,8 @@
 #pragma once
 
-#include <stdint.h>
+#include "audio_stream.h"
 
 #ifdef ESP_PLATFORM
-#include "audio_stream.h"
 #include "esp_err.h"
 
 #define USB_MIC_INTERFACE 1
@@ -14,7 +13,9 @@
 
 esp_err_t usb_microphone_init(void);
 void usb_microphone_schedule_profile(void);
-bool usb_microphone_source_ready(audio_source_t source);
 bool usb_speaker_audio_active(void);
 #endif
 uint32_t usb_microphone_rate(void);
+uint8_t usb_microphone_channels(void);
+audio_source_t usb_microphone_source(void);
+bool usb_microphone_source_ready(audio_source_t source);

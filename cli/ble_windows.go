@@ -15,10 +15,15 @@ import (
 )
 
 type bleLink struct {
-	device                          *winbt.BluetoothLEDevice
-	session                         *gatt.GattSession
-	service                         *gatt.GattDeviceService
-	state, firmware, control, audio *gatt.GattCharacteristic
+	device                            *winbt.BluetoothLEDevice
+	session                           *gatt.GattSession
+	service                           *gatt.GattDeviceService
+	state, firmware, control, audio   *gatt.GattCharacteristic
+	name, audioProfile, audioChannels *gatt.GattCharacteristic
+	store                             *gatt.GattCharacteristic
+	ack                               *gatt.GattCharacteristic
+	acks                              bleAckQueue
+	unsubscribe                       func()
 }
 
 func connectBLE(ctx context.Context, id string) (link, error) {
@@ -120,12 +125,30 @@ func (l *bleLink) discover(ctx context.Context) error {
 			l.state = c
 		case "83b90005-0c40-4b33-ae46-8a7b612bed12":
 			l.firmware = c
+		case "83b90006-0c40-4b33-ae46-8a7b612bed12":
+			l.name = c
+		case "83b90009-0c40-4b33-ae46-8a7b612bed12":
+			l.audioProfile = c
+		case "83b9000b-0c40-4b33-ae46-8a7b612bed12":
+			l.audioChannels = c
+		case bleStoreUUID:
+			l.store = c
+		case bleAckUUID:
+			l.ack = c
 		default:
 			c.Release()
 		}
 	}
 	if l.control == nil || l.audio == nil || l.state == nil {
 		return errors.New("MicBridge Bluetooth audio characteristics are missing or incompatible")
+	}
+	if l.ack != nil {
+		subscribeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		l.acks, l.unsubscribe, err = subscribeBLEAcks(subscribeCtx, l.ack)
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("subscribe to Bluetooth receive progress: %w", ctx.Err())
+		}
 	}
 	return nil
 }
@@ -185,7 +208,10 @@ func (l *bleLink) close() {
 }
 
 func (l *bleLink) release() {
-	for _, c := range []*gatt.GattCharacteristic{l.state, l.firmware, l.control, l.audio} {
+	if l.unsubscribe != nil {
+		l.unsubscribe()
+	}
+	for _, c := range []*gatt.GattCharacteristic{l.state, l.firmware, l.control, l.audio, l.name, l.audioProfile, l.audioChannels, l.ack, l.store} {
 		if c != nil {
 			c.Release()
 		}

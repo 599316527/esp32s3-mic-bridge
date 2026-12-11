@@ -11,9 +11,12 @@ import (
 type transport string
 
 const (
-	usb        transport = "usb"
-	bt         transport = "bt"
-	bleService           = "83b90001-0c40-4b33-ae46-8a7b612bed12"
+	usb             transport = "usb"
+	bt              transport = "bt"
+	bleService                = "83b90001-0c40-4b33-ae46-8a7b612bed12"
+	bleAckUUID                = "83b9000a-0c40-4b33-ae46-8a7b612bed12"
+	bleStoreUUID              = "83b9000c-0c40-4b33-ae46-8a7b612bed12"
+	audioStatusSize           = 40
 )
 
 type target struct {
@@ -25,6 +28,12 @@ type target struct {
 type link interface {
 	status([]byte) (int, error)
 	version([]byte) (int, error)
+	profile([]byte) (int, error)
+	channels([]byte) (int, error)
+	readName([]byte) (int, error)
+	writeName([]byte) error
+	storeStatus([]byte) (int, error)
+	storeCommand([]byte) error
 	command([]byte) error
 	write([]byte) error
 	close()
@@ -49,15 +58,53 @@ func (s state) String() string {
 func (s state) active() bool { return s == buffering || s == armed || s == playing || s == paused }
 
 const (
-	cmdBegin   = 1
-	cmdPlay    = 2
-	cmdStop    = 3
-	cmdPause   = 4
-	cmdResume  = 5
-	cmdPreload = 6
+	cmdBegin       = 1
+	cmdPlay        = 2
+	cmdStop        = 3
+	cmdPause       = 4
+	cmdResume      = 5
+	cmdPreload     = 6
+	cmdSampleRate  = 7
+	cmdFormat      = 8
+	cmdBeginStereo = 9
 )
 
 var errDeviceMissing = errors.New("device not found")
+
+func validSampleRate(rate uint32) bool {
+	return rate == 16000 || rate == 24000 || rate == 32000 || rate == 48000
+}
+
+type audioProfile struct {
+	rate             uint16
+	ready            bool
+	channels         uint8
+	supportsChannels bool
+}
+
+func readProfile(l link) (audioProfile, error) {
+	var data [3]byte
+	n, err := l.profile(data[:])
+	if err != nil || n == 0 {
+		return audioProfile{}, err
+	}
+	rate := binary.LittleEndian.Uint16(data[:])
+	if n != len(data) || !validSampleRate(uint32(rate)) || data[2] > 1 {
+		return audioProfile{}, errors.New("device returned an invalid audio profile")
+	}
+	var channels [1]byte
+	n, err = l.channels(channels[:])
+	if err != nil {
+		return audioProfile{}, err
+	}
+	if n == 0 {
+		return audioProfile{rate: rate, ready: data[2] == 1, channels: 1}, nil
+	}
+	if n != len(channels) || (channels[0] != 1 && channels[0] != 2) {
+		return audioProfile{}, errors.New("device returned an invalid channel count")
+	}
+	return audioProfile{rate: rate, ready: data[2] == 1, channels: channels[0], supportsChannels: true}, nil
+}
 
 type audioStatus struct {
 	State      state  `json:"state"`
@@ -72,22 +119,30 @@ type audioStatus struct {
 	Preload    uint32 `json:"preload"`
 	Underruns  uint32 `json:"underruns"`
 	SampleRate uint16 `json:"sample_rate"`
+	Channels   uint8  `json:"channels"`
 	MTU        uint16 `json:"mtu"`
 	Ready      bool   `json:"ready"`
 }
 
 func readStatus(l link, mode transport) (audioStatus, error) {
-	var b [40]byte
+	var b [audioStatusSize]byte
 	n, err := l.status(b[:])
 	if err != nil {
 		return audioStatus{}, fmt.Errorf("read device status: %w", err)
 	}
+	if n != len(b) {
+		return audioStatus{}, fmt.Errorf("invalid audio status length: got %d bytes, want %d", n, len(b))
+	}
+	return decodeAudioStatus(b[:], mode)
+}
+
+func decodeAudioStatus(b []byte, mode transport) (audioStatus, error) {
 	version := byte(5)
 	if mode == usb {
 		version = 6
 	}
-	if n != len(b) || b[0] != version || state(b[1]) > paused || b[3] > 3 {
-		return audioStatus{}, fmt.Errorf("incompatible audio protocol: got version %d and %d bytes, want version %d and 40 bytes", b[0], n, version)
+	if len(b) != audioStatusSize || b[0] != version || state(b[1]) > paused || b[3] > 3 {
+		return audioStatus{}, fmt.Errorf("invalid audio status for protocol version %d", version)
 	}
 	le := binary.LittleEndian
 	s := audioStatus{
@@ -129,7 +184,7 @@ func payloadBytes(mode transport, s audioStatus) int {
 	if mode == usb {
 		return 4084
 	}
-	return (min(512, int(s.MTU)-3) - 8) &^ 1
+	return min(486, int(s.MTU)-11) &^ 1
 }
 
 func writeFrame(l link, mode transport, session, offset uint32, pcm []byte) error {

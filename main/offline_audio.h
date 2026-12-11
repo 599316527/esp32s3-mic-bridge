@@ -1,0 +1,39 @@
+#pragma once
+
+#include "stream_core.h"
+
+#define OFFLINE_SECTOR 4096u
+#define OFFLINE_PAGE 256u
+#define OFFLINE_STATUS_SIZE 20u
+#define OFFLINE_SEGMENTS_SIZE 128u
+#define OFFLINE_USB_SESSION UINT32_MAX
+
+enum { OFFLINE_BEGIN = 1, OFFLINE_FINISH = 2, OFFLINE_ABORT = 3, OFFLINE_DATA = 4, OFFLINE_REPLACE = 5 };
+
+typedef struct {
+    const uint8_t *flash;
+    uint32_t capacity;
+    bool (*erase)(uint32_t offset);
+    bool (*program)(uint32_t offset, const uint8_t page[OFFLINE_PAGE]);
+} offline_flash_t;
+
+typedef struct {
+    uint32_t capacity;
+    uint32_t used;
+    uint32_t received;
+    uint32_t total;
+} offline_status_t;
+
+offline_flash_t offline_board_flash(void);
+void offline_audio_init(offline_flash_t flash);
+offline_status_t offline_audio_status(void);
+uint32_t offline_audio_segment_size(uint32_t offset);
+stream_result_t offline_audio_begin(uint32_t format, uint32_t bytes, bool replace);
+stream_result_t offline_audio_append(uint32_t offset, const uint8_t *data, size_t size);
+stream_result_t offline_audio_finish(void);
+void offline_audio_abort(void);
+bool offline_audio_toggle(void);
+void offline_audio_pause(void);
+bool offline_audio_is_playing(void);
+uint32_t offline_audio_format(void);
+void offline_audio_render(uint32_t format, uint8_t *output, size_t size);

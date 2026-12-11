@@ -9,7 +9,7 @@ import (
 	"os"
 )
 
-func seekPCM(file *os.File, sampleRate uint16) (uint32, error) {
+func seekPCM(file *os.File, sampleRate uint16, channels uint8) (uint32, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return 0, err
@@ -30,6 +30,7 @@ func seekPCM(file *os.File, sampleRate uint16) (uint32, error) {
 		return 0, errors.New("WAV file is truncated")
 	}
 	var formatOK bool
+	frameBytes := uint16(channels) * 2
 	for offset := int64(12); offset+8 <= limit; {
 		if _, err := io.ReadFull(file, header[:8]); err != nil {
 			return 0, fmt.Errorf("read WAV chunk: %w", err)
@@ -49,13 +50,13 @@ func seekPCM(file *os.File, sampleRate uint16) (uint32, error) {
 			if _, err := io.ReadFull(file, format[:]); err != nil {
 				return 0, fmt.Errorf("read WAV format: %w", err)
 			}
-			if le.Uint16(format[0:]) != 1 || le.Uint16(format[2:]) != 1 || le.Uint16(format[12:]) != 2 ||
+			if le.Uint16(format[0:]) != 1 || le.Uint16(format[2:]) != uint16(channels) || le.Uint16(format[12:]) != frameBytes ||
 				le.Uint16(format[14:]) != 16 || le.Uint32(format[4:]) != uint32(sampleRate) {
-				return 0, fmt.Errorf("expected a %d Hz mono PCM16 WAV file", sampleRate)
+				return 0, fmt.Errorf("expected a %d Hz, %d-channel PCM16 WAV file", sampleRate, channels)
 			}
 			formatOK = true
 		case "data":
-			if !formatOK || size == 0 || size&1 != 0 || size > math.MaxInt32 {
+			if !formatOK || size == 0 || size%uint32(frameBytes) != 0 || size > math.MaxInt32 {
 				return 0, errors.New("invalid WAV data or missing format chunk")
 			}
 			return size, nil

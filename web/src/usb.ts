@@ -1,5 +1,6 @@
 import { decodeFirmwareVersion } from "./firmware-version";
 import { messages } from "./i18n";
+import type { AudioChannels, ExpectedAudioFormat } from "./pcm";
 import { LocalizedError } from "./ui-error";
 
 const audioInterface = { classCode: 0xff, subclassCode: 0x42, protocolCode: 1 };
@@ -71,8 +72,24 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
         if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
         return result.data;
       },
+      async readProfile(): Promise<DataView | undefined> {
+        const result = await device.controlTransferIn(request(0x48), 3);
+        if (result.status === "stall") return undefined;
+        if (result.status !== "ok" || result.data?.byteLength !== 3) {
+          throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        }
+        return result.data;
+      },
+      async readChannels(): Promise<AudioChannels | undefined> {
+        const result = await device.controlTransferIn(request(0x49), 1);
+        if (result.status === "stall") return undefined;
+        const count = result.data?.byteLength === 1 && result.data.getUint8(0);
+        if (result.status !== "ok" || (count !== 1 && count !== 2)) {
+          throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        }
+        return count;
+      },
       async readStreamRequest(): Promise<DataView | undefined> {
-        if (!sameProduct(device, esp32)) return undefined;
         const result = await device.controlTransferIn(request(0x47), 1);
         if (result.status === "stall") return undefined;
         if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
@@ -81,6 +98,24 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
           if (released.status !== "ok") throw new UsbConnectionError(messages.errors.usbTransferFailed);
         };
         return result.data;
+      },
+      async readStore(): Promise<DataView | undefined> {
+        const result = await device.controlTransferIn(request(0x4a), 20);
+        if (result.status === "stall") return undefined;
+        if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.deviceDownload.failed);
+        return result.data;
+      },
+      async readStoreSegments(sector: number): Promise<DataView | undefined> {
+        const result = await device.controlTransferIn({ ...request(0x4b), value: sector }, 128);
+        if (result.status === "stall") return undefined;
+        if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.deviceDownload.spaceFailed);
+        return result.data;
+      },
+      async writeStore(value: Uint8Array<ArrayBuffer>): Promise<void> {
+        const result = await device.controlTransferOut(request(0x4a), value);
+        if (result.status !== "ok" || result.bytesWritten !== value.byteLength) {
+          throw new UsbConnectionError(messages.deviceDownload.failed);
+        }
       },
       async readName(): Promise<DataView | undefined> {
         const result = await device.controlTransferIn(request(0x45), 28);
@@ -138,12 +173,9 @@ export function chooseUsb(): Promise<USBDevice> {
 }
 
 export async function connectUsb(target: USBDevice, onDisconnect: () => void,
-  verifyFirmware: (version: string | undefined) => void, reconnect: boolean) {
+  verifyFirmware: (version: string | undefined) => void, reconnect: boolean, expectedFormat?: ExpectedAudioFormat) {
   const usb = navigator.usb;
   if (!usb) throw new UsbConnectionError(messages.errors.usbUnavailable);
-  const device = reconnect ? (await usb.getDevices()).find(candidate =>
-    candidate.serialNumber === target.serialNumber && sameProduct(candidate, target)) : target;
-  if (!device) throw new UsbConnectionError(messages.errors.usbDeviceMissing);
   const opening = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -153,26 +185,63 @@ export async function connectUsb(target: USBDevice, onDisconnect: () => void,
       reject(error);
     }, 15000);
   });
+  const connect = async () => {
+    const findDevice = async () => (await usb.getDevices()).find(candidate =>
+      candidate.serialNumber === target.serialNumber && sameProduct(candidate, target));
+    if (expectedFormat === undefined) {
+      const device = reconnect ? await findDevice() : target;
+      if (!device) throw new UsbConnectionError(messages.errors.usbDeviceMissing);
+      return initializeUsb(usb, device, onDisconnect, verifyFirmware, opening.signal);
+    }
+    while (true) {
+      opening.signal.throwIfAborted();
+      const device = await findDevice();
+      if (device) {
+        try {
+          const ready = await initializeUsb(usb, device, onDisconnect, verifyFirmware, opening.signal, expectedFormat);
+          if (ready) return ready;
+        } catch (error) {
+          if (!(error instanceof DOMException && (error.name === "NetworkError" || error.name === "NotFoundError"))) throw error;
+        }
+      }
+      await new Promise<void>(resolve => setTimeout(resolve, 100));
+    }
+  };
   try {
-    return await Promise.race([initializeUsb(usb, device, onDisconnect, verifyFirmware, opening.signal), timeout]);
+    const ready = await Promise.race([connect(), timeout]);
+    if (!ready) throw new UsbConnectionError(messages.errors.usbDeviceMissing);
+    return ready;
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function initializeUsb(usb: USB, device: USBDevice, onDisconnect: () => void,
-  verifyFirmware: (version: string | undefined) => void, opening: AbortSignal) {
+  verifyFirmware: (version: string | undefined) => void, opening: AbortSignal, expectedFormat?: ExpectedAudioFormat) {
   const link = await openUsbDevice(usb, device, onDisconnect, opening);
   let firmwareVersion: string | undefined;
   try {
     firmwareVersion = await link.readFirmwareVersion();
     opening.throwIfAborted();
     verifyFirmware(firmwareVersion);
-    const status = await link.readStatus();
+    const profile = await link.readProfile();
     opening.throwIfAborted();
-    if (sameProduct(device, rp2040) || status.byteLength !== 40 || status.getUint8(0) !== 6 ||
-      status.getUint16(36, true) === 48000) {
+    if (expectedFormat) {
+      if (profile?.getUint16(0, true) === expectedFormat.sampleRate && profile.getUint8(2) === 1 &&
+          (expectedFormat.channels === undefined || await link.readChannels() === expectedFormat.channels)) {
+        return { ...link, firmwareVersion };
+      }
+      await link.close();
+      return undefined;
+    }
+    if (profile?.getUint8(2) === 1 || (!profile && sameProduct(device, rp2040))) {
       return { ...link, firmwareVersion };
+    }
+    if (!profile) {
+      const status = await link.readStatus();
+      if (status.byteLength !== 40 || status.getUint8(0) !== 6 || status.getUint16(36, true) === 48000) {
+        return { ...link, firmwareVersion };
+      }
     }
     await link.selectUsbMode();
     opening.throwIfAborted();
@@ -184,12 +253,24 @@ async function initializeUsb(usb: USB, device: USBDevice, onDisconnect: () => vo
   const deadline = performance.now() + 10000;
   while (performance.now() < deadline) {
     const updated = (await usb.getDevices()).find(candidate =>
-      candidate.serialNumber === device.serialNumber && candidate.vendorId === device.vendorId &&
-      candidate.productId === device.productId && candidate.deviceVersionSubminor !== device.deviceVersionSubminor);
+      candidate.serialNumber === device.serialNumber && sameProduct(candidate, device));
     opening.throwIfAborted();
     if (updated) {
-      const ready = await openUsbDevice(usb, updated, onDisconnect, opening);
-      return { ...ready, firmwareVersion };
+      try {
+        const ready = await openUsbDevice(usb, updated, onDisconnect, opening);
+        let matched = false;
+        try {
+          const profile = await ready.readProfile();
+          matched = profile?.getUint8(2) === 1 || (!profile &&
+              (updated.deviceVersionSubminor !== device.deviceVersionSubminor ||
+                updated.deviceVersionMinor !== device.deviceVersionMinor));
+          if (matched) return { ...ready, firmwareVersion };
+        } finally {
+          if (!matched) await ready.close();
+        }
+      } catch (error) {
+        if (!(error instanceof DOMException && (error.name === "NetworkError" || error.name === "NotFoundError"))) throw error;
+      }
     }
     await new Promise<void>(resolve => setTimeout(resolve, 100));
   }

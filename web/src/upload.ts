@@ -1,7 +1,9 @@
-import { ProtocolError } from "./api";
+import { audioStatusBytes, ProtocolError } from "./api";
 import type { AudioConnection, AudioStatus } from "./api";
 import { messages } from "./i18n";
 import { usbPayloadBytes } from "./usb";
+
+const blePayloadBytes = 486;
 
 export type PreparedAudio = {
   readonly session: number;
@@ -17,18 +19,29 @@ async function transferUntil(device: AudioConnection, pcm: ArrayBuffer, prepared
   if (offset >= limit || !keepLoading()) return offset;
   const audio = new Uint8Array(pcm, prepared.sourceOffset);
   let status = await device.readAudio();
-  while (offset < limit && keepLoading()) {
+  const bluetooth = status.mtu !== 0;
+  const waitForAck = status.mtu >= audioStatusBytes + 3 ? device.waitForAudioAck : undefined;
+  const window = prepared.payload * (waitForAck ? 40 : 24);
+  let ackDeadline = performance.now() + 5000;
+  while (true) {
     signal.throwIfAborted();
-    if (status.session !== prepared.session || status.state === "failed" || status.state === "idle") {
+    if (status.session !== prepared.session || status.state === "idle") {
       throw new ProtocolError(status.error || messages.errors.sessionStopped);
     }
-    const available = status.capacity - status.buffered;
-    const end = Math.min(limit, offset + available, offset + prepared.payload * 24);
-    if (end === offset) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
-      status = await device.readAudio();
-      update(status);
-      continue;
+    const acknowledged = status.received;
+    if (status.result !== 0 || status.state === "failed" || acknowledged > offset) {
+      throw new ProtocolError(status.error || messages.errors.packetRejected);
+    }
+    const sending = offset < limit && keepLoading();
+    if (!sending && acknowledged === offset) return offset;
+    const end = sending && (bluetooth || acknowledged === offset)
+      ? Math.min(limit, acknowledged + status.capacity - status.buffered, acknowledged + window)
+      : offset;
+    if (acknowledged === offset) {
+      if (end <= offset) await new Promise<void>(resolve => setTimeout(resolve, 50));
+      ackDeadline = performance.now() + 5000;
+    } else if (performance.now() > ackDeadline) {
+      throw new ProtocolError(messages.errors.receiveTimeout);
     }
     while (offset < end && keepLoading()) {
       signal.throwIfAborted();
@@ -41,20 +54,16 @@ async function transferUntil(device: AudioConnection, pcm: ArrayBuffer, prepared
       await device.sendPacket(packet);
       offset += size;
     }
-    const deadline = performance.now() + 5000;
-    do {
-      signal.throwIfAborted();
-      status = await device.readAudio();
-      if (status.result !== 0 || status.state === "failed" || status.session !== prepared.session) {
-        throw new ProtocolError(status.error || messages.errors.packetRejected);
-      }
-      if (status.received === offset) break;
-      if (performance.now() > deadline) throw new ProtocolError(messages.errors.receiveTimeout);
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    } while (true);
+    signal.throwIfAborted();
+    status = offset > acknowledged && waitForAck
+      ? await waitForAck(prepared.session, acknowledged, signal)
+      : await device.readAudio();
+    if (status.received > acknowledged) ackDeadline = performance.now() + 5000;
+    if (status.received === acknowledged && offset > acknowledged) {
+      await new Promise<void>(resolve => setTimeout(resolve, bluetooth ? 5 : 10));
+    }
     update(status);
   }
-  return offset;
 }
 
 export async function prepare(device: AudioConnection, pcm: ArrayBuffer, prefillSeconds: number, signal: AbortSignal,
@@ -76,7 +85,7 @@ export async function prepare(device: AudioConnection, pcm: ArrayBuffer, prefill
   const prepared = {
     session: status.session,
     offset: 0,
-    payload: status.mtu === 0 ? usbPayloadBytes : Math.floor((Math.min(512, status.mtu - 3) - 8) / 2) * 2,
+    payload: status.mtu === 0 ? usbPayloadBytes : Math.min(blePayloadBytes, (status.mtu - 11) & ~1),
     preloadLimit: Math.min(total, status.capacity),
     sourceOffset,
   };

@@ -3,6 +3,7 @@ import { IconVideo, IconX } from "@tabler/icons-react";
 import { Button } from "./components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "./components/ui/dialog";
 import { demoDownload } from "./demo-download";
+import { feedback } from "./feedback";
 import { language, messages } from "./i18n";
 import { demoVersion } from "../demo/version";
 
@@ -38,7 +39,6 @@ function DemoProgress({ percent }: { readonly percent: number }) {
 function DemoError({ retry }: { readonly retry: () => void }) {
   return (
     <div className="connection-demo-status flex flex-col items-center gap-3 text-center text-sm">
-      <p role="alert">{messages.bluetoothDemoFailed}</p>
       <Button type="button" variant="secondary" onClick={retry}>{messages.flash.retry}</Button>
     </div>
   );
@@ -54,6 +54,11 @@ export function ConnectionDemo() {
   const download = useSyncExternalStore(demoDownload.subscribe, demoDownload.snapshot);
   const script = download.phase === "ready" ? download.script : undefined;
   const prepare = canMoveFrame || open;
+  const failed = download.phase === "failed" || download.phase === "ready" && phase === "failed";
+
+  useEffect(() => {
+    if (open && failed) feedback.toast("error", messages.bluetoothDemoFailed);
+  }, [open, failed]);
 
   const close = useCallback(() => {
     if (canMoveFrame && frame.current && parking.current) {

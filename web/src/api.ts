@@ -4,12 +4,17 @@ import type { DeviceName } from "./device-name";
 import { decodeFirmwareVersion } from "./firmware-version";
 import { messages } from "./i18n";
 import { SAMPLE_RATE } from "./pcm";
-import { LocalizedError } from "./ui-error";
-import { chooseUsb, connectUsb } from "./usb";
+import type { AudioChannels, AudioFormat, ExpectedAudioFormat } from "./pcm";
+import { isDeviceSelectionCancelled, LocalizedError } from "./ui-error";
+import { chooseUsb, connectUsb, usbPayloadBytes } from "./usb";
+import { decodeStorage } from "./offline-transfer";
+import type { OfflineDevice } from "./offline-transfer";
 
 const service = "83b90001-0c40-4b33-ae46-8a7b612bed12";
 const uuid = (id: string): string => `83b9000${id}-0c40-4b33-ae46-8a7b612bed12`;
 const states = ["idle", "buffering", "armed", "playing", "done", "failed", "paused"] as const;
+export const audioStatusBytes = 40;
+export const sampleRates = [SAMPLE_RATE, 24000, 32000, 48000] as const;
 const count = z.number().int().nonnegative();
 const audioSchema = z.object({
   session: count,
@@ -24,7 +29,7 @@ const audioSchema = z.object({
   underruns: count,
   usb_active: z.boolean(),
   mtu: z.union([z.literal(0), z.number().int().min(23).max(517)]),
-  sampleRate: z.union([z.literal(SAMPLE_RATE), z.literal(48000)]),
+  sampleRate: z.union([z.literal(16000), z.literal(24000), z.literal(32000), z.literal(48000)]),
   result: count.max(3),
   link_ready: z.boolean(),
 }).readonly();
@@ -34,8 +39,11 @@ export class ProtocolError extends LocalizedError {
   constructor(message: string, options?: ErrorOptions) { super(message, options); this.name = "ProtocolError"; }
 }
 
-export function decodeStatus(view: DataView): AudioStatus {
-  const version = view.byteLength === 40 ? view.getUint8(0) : 0;
+export class DeviceSelectionCancelled extends ProtocolError {}
+export class IncompatibleFirmware extends ProtocolError {}
+
+export function decodeStatus(view: DataView, bluetoothRate: number = SAMPLE_RATE): AudioStatus {
+  const version = view.byteLength === audioStatusBytes ? view.getUint8(0) : 0;
   if (version !== 5 && version !== 6) {
     throw new ProtocolError(messages.errors.protocolVersion);
   }
@@ -48,7 +56,7 @@ export function decodeStatus(view: DataView): AudioStatus {
     played: view.getUint32(16, true), buffered: view.getUint32(20, true),
     capacity: view.getUint32(24, true), prefill: view.getUint32(28, true),
     underruns: view.getUint32(32, true), mtu: version === 6 ? 0 : linkParameter,
-    sampleRate: version === 6 ? linkParameter : SAMPLE_RATE,
+    sampleRate: version === 6 ? linkParameter : bluetoothRate,
     link_ready: view.getUint8(39) === 1,
     error: error === 1 ? messages.errors.underrun : error === 2 ? messages.errors.packetInvalid : "",
   });
@@ -59,9 +67,15 @@ export function decodeStatus(view: DataView): AudioStatus {
 export type ConnectionKind = "bluetooth" | "usb";
 type AudioLink = {
   readonly firmwareVersion: string | undefined;
+  readonly audioAck?: BluetoothRemoteGATTCharacteristic | undefined;
   readonly close: (graceful?: boolean) => Promise<void>;
   readonly readStatus: () => Promise<DataView>;
+  readonly readProfile: () => Promise<DataView | undefined>;
+  readonly readChannels: () => Promise<AudioChannels | undefined>;
   readonly readStreamRequest: () => Promise<DataView | undefined>;
+  readonly readStore: () => Promise<DataView | undefined>;
+  readonly readStoreSegments: (sector: number) => Promise<DataView | undefined>;
+  readonly writeStore: (value: Uint8Array<ArrayBuffer>) => Promise<void>;
   readonly writeCommand: (value: DataView<ArrayBuffer>) => Promise<void>;
   readonly writePacket: (packet: Uint8Array<ArrayBuffer>) => Promise<void>;
   readonly readName: () => Promise<DataView | undefined>;
@@ -74,15 +88,18 @@ export type ConnectionTarget =
   | { readonly kind: "bluetooth"; readonly id: string; readonly name: string; readonly device: BluetoothDevice }
   | { readonly kind: "usb"; readonly id: string; readonly name: string; readonly device: USBDevice };
 
-export type AudioCommand = "begin" | "play" | "stop" | "pause" | "resume" | "prefill";
+export type AudioCommand = "begin" | "play" | "stop" | "pause" | "resume" | "prefill" | "sampleRate" | "format";
 
-export type AudioConnection = {
-  readonly sampleRate: number;
+export type AudioConnection = AudioFormat & {
+  readonly supportsSampleRate: boolean;
+  readonly supportsChannels: boolean;
   readonly firmwareVersion: string | undefined;
   readonly deviceName: DeviceName | undefined;
   readonly rename: ((suffix: string) => Promise<DeviceName>) | undefined;
   readonly restart: (() => Promise<void>) | undefined;
+  readonly offline?: OfflineDevice | undefined;
   readonly readAudio: () => Promise<AudioStatus>;
+  readonly waitForAudioAck?: ((session: number, received: number, signal: AbortSignal) => Promise<AudioStatus>) | undefined;
   readonly control: (action: AudioCommand, argument: number) => Promise<AudioStatus>;
   readonly sendPacket: (packet: Uint8Array<ArrayBuffer>) => Promise<void>;
   readonly close: () => Promise<void>;
@@ -105,9 +122,8 @@ export async function chooseDevice(kind: ConnectionKind): Promise<ConnectionTarg
     const device = await bluetooth.requestDevice({ filters: [{ services: [service] }] });
     return { kind, device, id: `bluetooth:${device.id}`, name: device.name || "MicBridge" };
   } catch (error) {
-    if ((error instanceof DOMException && error.name === "NotFoundError") ||
-        (error instanceof Error && error.message === "User cancelled the requestDevice() chooser.")) {
-      throw new ProtocolError(messages.errors.deviceChooserCancelled);
+    if (isDeviceSelectionCancelled(error)) {
+      throw new DeviceSelectionCancelled(messages.errors.deviceChooserCancelled);
     }
     throw error;
   }
@@ -137,11 +153,48 @@ async function connectBluetooth(device: BluetoothDevice, onDisconnect: () => voi
     const name = await optionalCharacteristic("6");
     const restart = await optionalCharacteristic("7");
     const streamRequest = await optionalCharacteristic("8");
+    const profile = await optionalCharacteristic("9");
+    const channels = await optionalCharacteristic("b");
+    const store = await optionalCharacteristic("c");
+    const storeSegments = await optionalCharacteristic("d");
+    let audioAck = await optionalCharacteristic("a");
+    if (audioAck) {
+      try {
+        await audioAck.startNotifications();
+      } catch (error) {
+        if (!gatt.connected || !(error instanceof DOMException)) throw error;
+        console.warn(error);
+        audioAck = undefined;
+      }
+    }
     device.addEventListener("gattserverdisconnected", onDisconnect, { once: true });
     return {
-      firmwareVersion, close,
+      firmwareVersion, close, audioAck,
       readStatus: () => status.readValue(),
+      async readProfile() { return profile?.readValue(); },
+      async readChannels() {
+        const value = await channels?.readValue();
+        if (!value) return undefined;
+        const count = value.byteLength === 1 && value.getUint8(0);
+        if (count !== 1 && count !== 2) throw new ProtocolError(messages.errors.protocolVersion);
+        return count;
+      },
       async readStreamRequest() { return streamRequest?.readValue(); },
+      async readStore() { return store?.readValue(); },
+      async readStoreSegments(sector) {
+        if (!storeSegments) return undefined;
+        await storeSegments.writeValueWithResponse(Uint8Array.of(sector & 0xff, sector >> 8));
+        return storeSegments.readValue();
+      },
+      async writeStore(value) {
+        if (!store) throw new ProtocolError(messages.deviceDownload.unavailable);
+        try {
+          await store.writeValueWithResponse(value);
+        } catch (error) {
+          if (!gatt.connected) throw error;
+          throw new ProtocolError(messages.deviceDownload.failed, { cause: error });
+        }
+      },
       writeCommand: value => command.writeValueWithResponse(value),
       writePacket: packet => data.writeValueWithoutResponse(packet),
       supportsRestart: async () => !!restart,
@@ -172,10 +225,13 @@ async function connectBluetooth(device: BluetoothDevice, onDisconnect: () => voi
 }
 
 export async function connect(target: ConnectionTarget, onDisconnect: (reason?: string) => void,
-  bundledVersion: string, reconnect = false, onStreamRequest?: () => void): Promise<AudioConnection> {
+  bundledVersion: string, reconnect = false, onStreamRequest?: () => void,
+  expectedFormat?: ExpectedAudioFormat): Promise<AudioConnection> {
   const abort = new AbortController();
   let queue: Promise<void> = Promise.resolve();
   let initialized = false;
+  let configuredRate: number | undefined;
+  let channels: AudioChannels = 1;
   const lost = (reason?: ProtocolError): void => {
     if (abort.signal.aborted) return;
     abort.abort(reason ?? new ProtocolError(messages.errors.notConnected));
@@ -183,11 +239,11 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
   };
   const verifyFirmware = (version: string | undefined): void => {
     if (version && version.split(".")[0] !== bundledVersion.split(".")[0]) {
-      throw new ProtocolError(messages.errors.firmwareIncompatible(version, bundledVersion));
+      throw new IncompatibleFirmware(messages.errors.firmwareIncompatible(version, bundledVersion));
     }
   };
-  const link = target.kind === "usb"
-    ? await connectUsb(target.device, lost, verifyFirmware, reconnect)
+  const link: AudioLink = target.kind === "usb"
+    ? await connectUsb(target.device, lost, verifyFirmware, reconnect, expectedFormat)
     : await connectBluetooth(target.device, lost, verifyFirmware);
 
   const close = async (graceful = true): Promise<void> => {
@@ -225,7 +281,36 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
     return task;
   }
 
-  const readAudio = () => operation(async () => decodeStatus(await link.readStatus()));
+  const readAudio = () => operation(async () => decodeStatus(await link.readStatus(), configuredRate));
+  const audioAck = link.audioAck;
+  const waitForAudioAck = audioAck ? async (session: number, received: number, signal: AbortSignal): Promise<AudioStatus> => {
+    const pending = AbortSignal.any([signal, abort.signal]);
+    pending.throwIfAborted();
+    const latest = (): AudioStatus | undefined => {
+      const value = audioAck.value;
+      if (!value) return undefined;
+      const status = decodeStatus(value, configuredRate);
+      return status.session === session && (status.received > received || status.state === "failed")
+        ? status : undefined;
+    };
+    const current = latest();
+    if (current) return current;
+    const listener = new AbortController();
+    const notified = await new Promise<AudioStatus | undefined>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(undefined), 80);
+      audioAck.addEventListener("characteristicvaluechanged", () => {
+        try {
+          const status = latest();
+          if (status) resolve(status);
+        } catch (error) {
+          reject(error);
+        }
+      }, { signal: listener.signal });
+      pending.addEventListener("abort", () => reject(pending.reason), { once: true, signal: listener.signal });
+      listener.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    }).finally(() => listener.abort());
+    return notified ?? readAudio();
+  } : undefined;
   const readStreamRequest = () => operation(async () => {
     const value = await link.readStreamRequest();
     if (!value) return undefined;
@@ -256,6 +341,12 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
   try {
     const status = await readAudio();
     if ((status.mtu === 0) !== (target.kind === "usb")) throw new ProtocolError(messages.errors.protocolVersion);
+    const profile = await operation(link.readProfile);
+    const rate = profile && sampleRates.find(rate => profile.byteLength === 3 && profile.getUint16(0, true) === rate);
+    if (profile && rate === undefined) throw new ProtocolError(messages.errors.protocolVersion);
+    configuredRate = rate ?? status.sampleRate;
+    const supportedChannels = await operation(link.readChannels);
+    channels = supportedChannels ?? 1;
     const deviceName = decodeDeviceName(await operation(link.readName));
     const restart = await operation(link.supportsRestart) ? () => operation(link.restart) : undefined;
     const rename = deviceName ? (suffix: string) => operation(async () => {
@@ -268,19 +359,90 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
       return saved;
     }) : undefined;
     const streamRequest = onStreamRequest && await readStreamRequest();
+    const rawStorage = await operation(link.readStore);
+    const offline: OfflineDevice | undefined = rawStorage?.byteLength === 20 && rawStorage.getUint32(0, true) > 0 ? {
+      read: () => operation(async () => decodeStorage(await link.readStore())),
+      readSegments: sector => operation(() => link.readStoreSegments(sector)),
+      command: (opcode, format, bytes) => operation(async () => {
+        const command = new Uint8Array(format && bytes !== undefined ? 9 : 1);
+        command[0] = opcode;
+        if (format && bytes !== undefined) {
+          const data = new DataView(command.buffer);
+          data.setUint32(1, format.channels << 16 | format.sampleRate, true);
+          data.setUint32(5, bytes, true);
+        }
+        await link.writeStore(command);
+        return decodeStorage(await link.readStore());
+      }),
+      async append(data, bytes, update) {
+        const usb = target.kind === "usb";
+        const payload = usb ? usbPayloadBytes : Math.min(504, (await readAudio()).mtu - 8);
+        if (payload < 1) throw new ProtocolError(messages.deviceDownload.failed);
+        for (let offset = 0; offset < bytes;) {
+          const length = Math.min(payload, bytes - offset);
+          const packet = new Uint8Array(length + (usb ? 8 : 5));
+          const view = new DataView(packet.buffer);
+          if (usb) {
+            view.setUint32(0, 0xffffffff, true);
+            view.setUint32(4, offset, true);
+            packet.set(data.subarray(offset, offset + length), 8);
+            await operation(async () => {
+              await link.writePacket(packet);
+              const deadline = performance.now() + 3000;
+              while (true) {
+                const status = decodeStorage(await link.readStore());
+                if (status.result || status.total !== bytes || status.received > offset + length) break;
+                if (status.received === offset + length) return;
+                if (performance.now() >= deadline) break;
+                await new Promise(resolve => setTimeout(resolve, 10));
+              }
+              throw new ProtocolError(messages.deviceDownload.failed);
+            });
+          } else {
+            packet[0] = 4;
+            view.setUint32(1, offset, true);
+            packet.set(data.subarray(offset, offset + length), 5);
+            await operation(() => link.writeStore(packet));
+          }
+          offset += length;
+          update(offset);
+        }
+      },
+    } : undefined;
     initialized = true;
-    if (onStreamRequest && streamRequest !== undefined) watchStreamRequest(streamRequest, onStreamRequest);
+    if (onStreamRequest && streamRequest !== undefined) {
+      watchStreamRequest(streamRequest, onStreamRequest);
+      if (target.kind === "usb") {
+        globalThis.window?.addEventListener("pagehide", event => {
+          void close().catch(error => console.warn(error)).finally(() => {
+            if (event.persisted) onDisconnect();
+          });
+        }, { once: true, signal: abort.signal });
+      }
+    }
     return {
-      sampleRate: status.sampleRate, firmwareVersion: link.firmwareVersion, close, readAudio, deviceName, rename, restart,
+      get sampleRate() { return configuredRate ?? status.sampleRate; },
+      get channels() { return channels; },
+      supportsSampleRate: !!profile,
+      supportsChannels: supportedChannels !== undefined,
+      firmwareVersion: link.firmwareVersion, close, readAudio, waitForAudioAck, deviceName, rename, restart, offline,
       async control(action, argument) {
+        const nextRate = action === "format" ? argument & 0xffff : action === "sampleRate" ? argument : undefined;
+        const nextChannels = action === "format" ? argument >>> 16 : channels;
+        if (nextChannels !== 1 && nextChannels !== 2) throw new ProtocolError(messages.errors.commandRejected);
         const value = new DataView(new ArrayBuffer(5));
-        value.setUint8(0, { begin: 1, play: 2, stop: 3, pause: 4, resume: 5, prefill: 6 }[action]);
+        value.setUint8(0, { begin: channels === 2 ? 9 : 1, play: 2, stop: 3, pause: 4, resume: 5,
+          prefill: 6, sampleRate: 7, format: 8 }[action]);
         value.setUint32(1, argument, true);
         return operation(async () => {
           await link.writeCommand(value);
-          const status = decodeStatus(await link.readStatus());
+          const response = await link.readStatus();
+          const bluetoothRate = target.kind === "bluetooth" ? nextRate ?? configuredRate : undefined;
+          const status = decodeStatus(response, bluetoothRate);
           if (status.result === 2) throw new ProtocolError(messages.errors.commandConflict);
           if (status.result !== 0) throw new ProtocolError(messages.errors.commandRejected);
+          if (bluetoothRate !== undefined) configuredRate = bluetoothRate;
+          if (target.kind === "bluetooth") channels = nextChannels;
           return status;
         });
       },

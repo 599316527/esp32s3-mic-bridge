@@ -25,7 +25,7 @@ static atomic_bool restart_requested;
 
 enum { LED_DIM = 4, LED_BRIGHT = 8, BOOT_HOLD_MS = 1000 };
 typedef enum { LED_OFF, LED_CONNECTED, LED_STREAMING, LED_LINK_LOST,
-               LED_SPEAKER, LED_SPEAKER_AUDIO } led_mode_t;
+               LED_SPEAKER, LED_SPEAKER_AUDIO, LED_OFFLINE_PLAYING } led_mode_t;
 
 void audio_protocol_request_restart(void)
 {
@@ -37,6 +37,7 @@ static led_mode_t status_led_mode(const audio_indicator_status_t *status)
     if (status->source == AUDIO_SOURCE_SPEAKER) {
         return usb_speaker_audio_active() ? LED_SPEAKER_AUDIO : LED_SPEAKER;
     }
+    if (status->offline_playing) return LED_OFFLINE_PLAYING;
     if (status->disconnected_during_stream) return LED_LINK_LOST;
     const stream_core_t *stream = &status->stream;
     if (!status->connected || status->stopped || stream->state == STREAM_DONE) return LED_OFF;
@@ -52,7 +53,7 @@ static uint32_t purple(uint32_t brightness)
 
 static uint32_t breathing_level(uint32_t elapsed_ms)
 {
-    const uint32_t phase = elapsed_ms % 4000;
+    const uint32_t phase = elapsed_ms % 3500;
     if (phase >= 3000) return 0;
     if (phase >= 1000 && phase < 2000) return LED_BRIGHT;
     const uint32_t fade = phase < 1000 ? phase : 3000 - phase;
@@ -66,8 +67,9 @@ static uint32_t status_led_color(led_mode_t mode, uint32_t elapsed_ms)
     case LED_SPEAKER: return purple(LED_DIM);
     case LED_SPEAKER_AUDIO: return purple(breathing_level(elapsed_ms));
     case LED_STREAMING: return breathing_level(elapsed_ms) << 8;
+    case LED_OFFLINE_PLAYING: return breathing_level(elapsed_ms) * 0x010100u;
     case LED_LINK_LOST: {
-        const uint32_t phase = elapsed_ms % 5000;
+        const uint32_t phase = elapsed_ms % 2500;
         if (phase >= 2000) return 0;
         const uint32_t edge = phase < 1000 ? phase : 2000 - phase;
         const uint32_t level = edge < 250 ? 1 + (LED_BRIGHT - 1) * edge / 250 : LED_BRIGHT;
@@ -159,6 +161,8 @@ void app_main(void)
         if (short_press && status.connected) {
             audio_protocol_request_stream(status.source);
             show_white_until = now + 1000;
+        } else if (short_press) {
+            audio_stream_toggle_offline();
         }
         const led_mode_t next_mode = status_led_mode(&status);
         if (mode != next_mode) {
@@ -169,7 +173,7 @@ void app_main(void)
         if (status.source == AUDIO_SOURCE_SPEAKER && now - speaker_flash_at < 900) {
             color = (now - speaker_flash_at) % 300 < 150 ? purple(LED_BRIGHT) : 0;
         }
-        if (now < show_white_until) color = 0x010101 * LED_BRIGHT;
+        if (now < show_white_until && mode != LED_OFFLINE_PLAYING) color = 0x010101 * LED_BRIGHT;
         if (color != previous_color) {
             ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, color >> 16, (color >> 8) & 0xff,
                                                color & 0xff));

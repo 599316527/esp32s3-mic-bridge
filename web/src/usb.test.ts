@@ -4,15 +4,26 @@ import { messages } from "./i18n";
 import { prepare } from "./upload";
 
 test.each([
-  { board: "ESP32-S3", vendorId: 0x303a, productId: 0x4001, rate: 48000, capacity: 4194304 },
-  { board: "RP2040", vendorId: 0xcafe, productId: 0x4030, rate: 16000, capacity: 192000 },
-])("$board USB preloads PCM and reconnects at $rate Hz while another device stays connected", async ({ vendorId, productId, rate, capacity }) => {
+  { board: "ESP32-S3 legacy", vendorId: 0x303a, productId: 0x4001, rate: 48000, capacity: 4194304, configurable: false },
+  { board: "RP2040 legacy", vendorId: 0xcafe, productId: 0x4030, rate: 16000, capacity: 192000, configurable: false },
+  { board: "ESP32-S3", vendorId: 0x303a, productId: 0x4001, rate: 16000, capacity: 4194304, configurable: true },
+  { board: "RP2040", vendorId: 0xcafe, productId: 0x4030, rate: 48000, capacity: 212992, configurable: true },
+])("$board USB preloads PCM and reconnects at $rate Hz while another device stays connected", async ({
+  vendorId, productId, rate, capacity, configurable,
+}) => {
   const samples = Uint8Array.from({ length: 5300 }, (_, index) => index % 251);
   const received = new Uint8Array(samples.byteLength);
   let offset = 0;
   let total = 0;
   let claimed = false;
   let switched = false;
+  const esp32 = vendorId === 0x303a;
+  const stereo = configurable && !esp32;
+  let configuredRate: number = rate;
+  let activeRate: number = rate;
+  let configuredChannels = stereo ? 2 : 1;
+  let activeChannels = configuredChannels;
+  let preload = stereo ? 1 : configurable ? 2 : 3;
   let slowFirmwareRead = false;
   let reportedVersion: string | undefined = "0.1.10";
   const link = {
@@ -32,6 +43,13 @@ test.each([
         if (slowFirmwareRead) await new Promise(resolve => setTimeout(resolve, 50));
         return { status: "ok", data: new DataView(new TextEncoder().encode(reportedVersion).buffer) };
       }
+      if (request.request === 0x48 && configurable) {
+        return { status: "ok", data: new DataView(Uint8Array.of(configuredRate & 0xff, configuredRate >> 8,
+          Number(activeRate === configuredRate && activeChannels === configuredChannels)).buffer) };
+      }
+      if (request.request === 0x49 && stereo) {
+        return { status: "ok", data: new DataView(Uint8Array.of(configuredChannels).buffer) };
+      }
       if (request.request !== 0x40) return { status: "stall" };
       const data = new DataView(new ArrayBuffer(40));
       data.setUint8(0, 6);
@@ -41,14 +59,22 @@ test.each([
       data.setUint32(12, offset, true);
       data.setUint32(20, offset, true);
       data.setUint32(24, capacity, true);
-      data.setUint32(28, rate * 2 * 3, true);
-      data.setUint16(36, rate, true);
+      data.setUint32(28, activeRate * 2 * activeChannels * preload, true);
+      data.setUint16(36, activeRate, true);
       data.setUint8(39, 1);
       return { status: "ok", data };
     },
     controlTransferOut: async (request: USBControlTransferParameters, command: DataView) => {
       if (!claimed || request.index !== 2 || request.request !== 0x41) return { status: "stall" };
-      if (command.getUint8(0) === 1) total = command.getUint32(1, true);
+      const op = command.getUint8(0);
+      const value = command.getUint32(1, true);
+      if (op === (activeChannels === 2 ? 9 : 1)) total = value;
+      if (op === 6) preload = value;
+      if (op === 7) configuredRate = value;
+      if (op === 8) {
+        configuredRate = value & 0xffff;
+        configuredChannels = value >>> 16;
+      }
       return { status: "ok", bytesWritten: command.byteLength };
     },
     transferOut: async (endpoint: number, frame: Uint8Array) => {
@@ -62,11 +88,12 @@ test.each([
       return { status: "ok", bytesWritten: frame.byteLength };
     },
   };
-  const original = rate === 16000 ? link : {
+  const original = !esp32 ? link : {
     ...link, deviceVersionSubminor: 4,
     controlTransferIn: async (request: USBControlTransferParameters) => {
       const result = await link.controlTransferIn(request);
       if (request.request === 0x40) result.data?.setUint16(36, 16000, true);
+      if (request.request === 0x48) result.data?.setUint8(2, 0);
       return result;
     },
     controlTransferOut: async (request: USBControlTransferParameters) => {
@@ -88,6 +115,9 @@ test.each([
         return { status: "ok", data: new DataView(new TextEncoder().encode(this.serialNumber + peerSuffix).buffer) };
       }
       if (request.request === 0x46) return { status: "ok", data: new DataView(Uint8Array.of(1).buffer) };
+      if (request.request === 0x48 && configurable) {
+        return { status: "ok", data: new DataView(Uint8Array.of(rate & 0xff, rate >> 8, 1).buffer) };
+      }
       if (request.request !== 0x40) return { status: "stall" };
       const data = new DataView(new ArrayBuffer(40));
       data.setUint8(0, 6);
@@ -129,7 +159,7 @@ test.each([
     await expect(connect(target, () => {}, "1.0.0")).rejects.toThrow(ProtocolError);
     expect(switched).toBe(false);
     expect(original.opened).toBe(false);
-    if (rate === 16000) {
+    if (!configurable && !esp32) {
       const nativeTimeout = globalThis.setTimeout;
       const timer = spyOn(globalThis, "setTimeout").mockImplementation(new Proxy(nativeTimeout, {
         apply(target, thisArg, [callback, delay, ...args]) {
@@ -147,7 +177,10 @@ test.each([
     }
     const connected = await connect(target, () => { disconnected = true; }, "0.2.0");
     expect(connected.sampleRate).toBe(rate);
-    expect(switched).toBe(rate === 48000);
+    expect(switched).toBe(esp32);
+    expect(connected.supportsSampleRate).toBe(configurable);
+    expect(connected.supportsChannels).toBe(stereo);
+    expect(connected.channels).toBe(stereo ? 2 : 1);
     expect(connected.firmwareVersion).toBe("0.1.10");
     expect(connected.rename).toBeUndefined();
     expect(connected.restart).toBeUndefined();
@@ -161,7 +194,7 @@ test.each([
     if (!other.restart) throw new Error("Device restart capability was not detected");
     await other.restart();
     expect(peerRestarts).toBe(1);
-    await prepare(connected, samples.buffer, 3, new AbortController().signal, () => {});
+    await prepare(connected, samples.buffer, stereo ? 1 : configurable ? 2 : 3, new AbortController().signal, () => {});
     expect(received).toEqual(samples);
     unplug();
     expect(disconnected).toBe(true);
@@ -170,6 +203,22 @@ test.each([
     expect(reconnected.firmwareVersion).toBeUndefined();
     expect((await reconnected.readAudio()).received).toBe(samples.byteLength);
     expect((await other.readAudio()).session).toBe(42);
+    if (configurable) {
+      if (stereo) await reconnected.control("format", (1 << 16) | 32000);
+      else await reconnected.control("sampleRate", 32000);
+      await reconnected.close();
+      const reconnecting = connect(target, () => {}, "0.2.8", true, undefined,
+        stereo ? { sampleRate: 32000, channels: 1 } : { sampleRate: 32000 });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      activeRate = configuredRate;
+      activeChannels = configuredChannels;
+      const updated = await reconnecting;
+      expect(updated.sampleRate).toBe(32000);
+      expect(updated.channels).toBe(1);
+      expect((await updated.readAudio()).sampleRate).toBe(32000);
+      expect((await other.readAudio()).session).toBe(42);
+      await updated.close();
+    }
     await other.close();
     const reopened = await connect(otherTarget, () => {}, "0.2.0", true);
     expect(reopened.deviceName).toEqual({ serial: peer.serialNumber, suffix: "pico" });

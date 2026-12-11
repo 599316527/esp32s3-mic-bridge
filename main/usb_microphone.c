@@ -10,9 +10,10 @@
 #include "freertos/task.h"
 #include "tusb.h"
 
-enum { USB_PROFILE_DISCONNECTED = -1, USB_SPEAKER_FUNCTION = 1 };
+enum { USB_SPEAKER_FUNCTION = 1 };
 
-static atomic_int microphone_source = AUDIO_SOURCE_BLE;
+// Keep the source and advertised format in a single snapshot.
+static atomic_uint microphone_profile;
 static esp_timer_handle_t profile_timer;
 static esp_timer_handle_t reconnect_timer;
 static bool speaker_mic_active;
@@ -26,20 +27,35 @@ bool usb_speaker_audio_active(void)
 
 uint32_t usb_microphone_rate(void)
 {
-    const int source = atomic_load(&microphone_source);
-    if (source == USB_PROFILE_DISCONNECTED) return 0;
-    return source == AUDIO_SOURCE_BLE ? AUDIO_SAMPLE_RATE : AUDIO_USB_SAMPLE_RATE;
+    return AUDIO_FORMAT_RATE(atomic_load(&microphone_profile) >> 2);
+}
+
+uint8_t usb_microphone_channels(void)
+{
+    return AUDIO_FORMAT_CHANNELS(atomic_load(&microphone_profile) >> 2);
+}
+
+audio_source_t usb_microphone_source(void)
+{
+    return atomic_load(&microphone_profile) & 3u;
 }
 
 bool usb_microphone_source_ready(audio_source_t source)
 {
-    return atomic_load(&microphone_source) == (int)source;
+    const uint32_t profile = atomic_load(&microphone_profile);
+    return profile == (audio_stream_format(source) << 2 | (uint32_t)source);
+}
+
+static void update_profile(void)
+{
+    const audio_source_t source = audio_stream_selected_source();
+    atomic_store(&microphone_profile, audio_stream_format(source) << 2 | (uint32_t)source);
 }
 
 static void reconnect_profile(void *arg)
 {
     (void)arg;
-    atomic_store(&microphone_source, audio_stream_selected_source());
+    update_profile();
     tud_connect();
 }
 
@@ -51,14 +67,22 @@ static void queue_profile_reconnect(void *arg)
 static void apply_profile(void *arg)
 {
     (void)arg;
-    const int current_source = atomic_load(&microphone_source);
-    if (current_source == USB_PROFILE_DISCONNECTED ||
-        current_source == (int)audio_stream_selected_source()) return;
+    const uint32_t previous = atomic_load(&microphone_profile);
+    const audio_source_t source = audio_stream_selected_source();
+    const uint32_t format = audio_stream_format(source);
+    const uint32_t next = format << 2 | (uint32_t)source;
+    if (!previous || previous == next) return;
+    const audio_source_t previous_source = previous & 3u;
+    if (previous >> 2 == format && previous_source != AUDIO_SOURCE_SPEAKER && source != AUDIO_SOURCE_SPEAKER &&
+        (previous_source == AUDIO_SOURCE_OFFLINE || source == AUDIO_SOURCE_OFFLINE)) {
+        atomic_store(&microphone_profile, next);
+        return;
+    }
     tud_disconnect();
-    atomic_store(&microphone_source, USB_PROFILE_DISCONNECTED);
+    atomic_store(&microphone_profile, 0);
     atomic_store(&speaker_audio_at_ms, 0);
-    audio_stream_set_connected(AUDIO_SOURCE_USB, false);
     speaker_mic_active = false;
+    audio_stream_set_connected(AUDIO_SOURCE_USB, false);
     audio_stream_usb(false);
     ESP_ERROR_CHECK(esp_timer_start_once(reconnect_timer, 300000));
 }
@@ -103,6 +127,7 @@ esp_err_t usb_microphone_init(void)
     if (error != ESP_OK) {
         return error;
     }
+    update_profile();
     if (!tusb_init()) {
         return ESP_FAIL;
     }
@@ -133,7 +158,7 @@ bool tud_audio_tx_done_pre_load_cb(uint8_t rhport, uint8_t func_id,
     (void)ep_in;
     (void)alt;
     uint8_t packet[AUDIO_MAX_PACKET_BYTES] = {0};
-    const size_t size = usb_microphone_rate() * 2u / 1000u;
+    const size_t size = usb_microphone_rate() * usb_microphone_channels() * 2u / 1000u;
     if (usb_microphone_source_ready(AUDIO_SOURCE_SPEAKER)) {
         if (speaker_mic_active) tud_audio_n_read(USB_SPEAKER_FUNCTION, packet, size);
     } else {
@@ -149,7 +174,7 @@ bool tud_audio_rx_done_post_read_cb(uint8_t rhport, uint16_t received, uint8_t f
     (void)ep_out;
     (void)alt;
     if (func_id == USB_SPEAKER_FUNCTION && received != 0) {
-        int16_t samples[AUDIO_MAX_PACKET_BYTES / sizeof(int16_t)];
+        int16_t samples[AUDIO_SPEAKER_PACKET_BYTES / sizeof(int16_t)];
         const size_t bytes = tu_fifo_peek_n(tud_audio_n_get_ep_out_ff(func_id), samples, sizeof(samples));
         for (size_t i = 0; i < bytes / sizeof(samples[0]); i++) {
             if (samples[i] != 0) {
@@ -190,7 +215,7 @@ void tud_umount_cb(void)
 {
     speaker_mic_active = false;
     atomic_store(&speaker_audio_at_ms, 0);
-    audio_stream_set_connected(AUDIO_SOURCE_USB, false);
+    if (usb_microphone_rate()) audio_stream_set_connected(AUDIO_SOURCE_USB, false);
     audio_stream_usb(false);
     audio_stream_release(AUDIO_SOURCE_USB);
 }
@@ -198,7 +223,7 @@ void tud_umount_cb(void)
 void tud_suspend_cb(bool remote_wakeup)
 {
     (void)remote_wakeup;
-    audio_stream_set_connected(AUDIO_SOURCE_USB, false);
+    if (usb_microphone_rate()) audio_stream_set_connected(AUDIO_SOURCE_USB, false);
     atomic_store(&speaker_audio_at_ms, 0);
     if (usb_microphone_source_ready(AUDIO_SOURCE_SPEAKER)) {
         tud_audio_n_clear_ep_out_ff(USB_SPEAKER_FUNCTION);

@@ -3,26 +3,37 @@
 
 #include "audio_protocol.h"
 #include "device_identity.h"
+#include "hardware/gpio.h"
+#include "hardware/structs/ioqspi.h"
+#include "hardware/structs/sio.h"
 #include "hardware/structs/usb.h"
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
+#include "name_storage.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #include "tusb.h"
 #include "usb_microphone.h"
 
-#define BUFFER_SECONDS 6u
 #define MIC_QUEUE_PACKETS 8u
 
-static uint8_t audio_buffer[BUFFER_SECONDS * AUDIO_BYTES_PER_SECOND];
+static uint8_t audio_buffer[208 * 1024];
 static stream_core_t stream;
 static device_identity_t identity;
-static uint8_t mic_packets[MIC_QUEUE_PACKETS][AUDIO_PACKET_BYTES];
+static uint8_t mic_packets[MIC_QUEUE_PACKETS][AUDIO_MAX_PACKET_BYTES];
 static size_t mic_head;
 static size_t mic_count;
 static bool mic_selected;
 static uint64_t last_frame;
 static bool restart_requested;
+static uint32_t configured_format;
+static uint32_t microphone_format;
+static uint64_t profile_change_at;
+static uint64_t last_usb_activity;
+static bool usb_online;
+static bool offline_selected;
+
+static void set_capture(bool active);
 
 void audio_protocol_request_restart(void)
 {
@@ -36,7 +47,82 @@ const device_identity_t *device_identity(void)
 
 uint32_t usb_microphone_rate(void)
 {
-    return AUDIO_SAMPLE_RATE;
+    return AUDIO_FORMAT_RATE(microphone_format);
+}
+
+uint8_t usb_microphone_channels(void)
+{
+    return AUDIO_FORMAT_CHANNELS(microphone_format);
+}
+
+audio_source_t usb_microphone_source(void)
+{
+    return offline_selected ? AUDIO_SOURCE_OFFLINE : AUDIO_SOURCE_USB;
+}
+
+uint32_t audio_stream_format(audio_source_t source)
+{
+    (void)source;
+    return configured_format;
+}
+
+bool usb_microphone_source_ready(audio_source_t source)
+{
+    return source == AUDIO_SOURCE_USB && !offline_selected && profile_change_at == 0;
+}
+
+static void schedule_profile(void)
+{
+    if (!profile_change_at) profile_change_at = time_us_64() + 100000;
+}
+
+void audio_stream_lock(void) {}
+void audio_stream_unlock(void) {}
+
+bool audio_stream_prepare_store(void)
+{
+    if (offline_selected || stream_core_playback_requested(&stream)) return false;
+    stream_core_stop(&stream);
+    return true;
+}
+
+void audio_stream_set_connected(audio_source_t source, bool connected)
+{
+    const bool was_online = usb_online;
+    usb_online = connected;
+    if (connected) {
+        last_usb_activity = time_us_64();
+    } else {
+        audio_protocol_store_disconnect(source);
+        if (was_online && offline_audio_format()) {
+            stream_core_stop(&stream);
+            offline_selected = true;
+            if (microphone_format != offline_audio_format()) schedule_profile();
+        }
+    }
+}
+
+stream_result_t audio_stream_select_source(audio_source_t source)
+{
+    if (source != AUDIO_SOURCE_USB) return STREAM_INVALID;
+    if (offline_selected) {
+        offline_audio_pause();
+        offline_selected = false;
+        if (microphone_format != configured_format) schedule_profile();
+    }
+    return STREAM_OK;
+}
+
+void audio_stream_toggle_offline(void)
+{
+    const uint32_t format = offline_audio_format();
+    if (!format || usb_online || audio_protocol_store_busy()) return;
+    if (!offline_selected) {
+        stream_core_stop(&stream);
+        offline_selected = true;
+        if (microphone_format != format) schedule_profile();
+    }
+    offline_audio_toggle();
 }
 
 stream_core_t audio_stream_status(void)
@@ -46,15 +132,32 @@ stream_core_t audio_stream_status(void)
 
 stream_result_t audio_stream_command(audio_source_t source, uint8_t opcode, uint32_t argument)
 {
-    (void)source;
+    if (offline_selected || audio_protocol_store_busy()) return STREAM_CONFLICT;
     if (opcode == 6) {
-        if (argument < AUDIO_MIN_PREFILL_SECONDS || argument > AUDIO_MAX_PREFILL_SECONDS) {
-            return STREAM_INVALID;
-        }
-        const uint32_t seconds = argument < BUFFER_SECONDS ? argument : BUFFER_SECONDS;
-        return stream_core_set_prefill_seconds(&stream, seconds);
+        return stream_core_set_prefill_seconds(&stream, argument);
     }
-    if (opcode == 1) return stream_core_begin(&stream, argument, AUDIO_SAMPLE_RATE);
+    if (opcode == AUDIO_COMMAND_FORMAT || opcode == AUDIO_COMMAND_SAMPLE_RATE) {
+        if (stream_core_playback_requested(&stream)) return STREAM_CONFLICT;
+        if (opcode == AUDIO_COMMAND_SAMPLE_RATE) {
+            if (!stream_core_valid_sample_rate(argument)) return STREAM_INVALID;
+            argument = AUDIO_FORMAT(argument, AUDIO_FORMAT_CHANNELS(configured_format));
+        }
+        if (!stream_core_valid_format(argument)) return STREAM_INVALID;
+        if (argument != configured_format) {
+            if (!pico_format_store(argument)) return STREAM_INVALID;
+            stream_core_stop(&stream);
+            stream_core_set_format(&stream, argument);
+            configured_format = argument;
+            schedule_profile();
+        }
+        return STREAM_OK;
+    }
+    if (opcode == 1 || opcode == AUDIO_COMMAND_BEGIN_STEREO) {
+        const uint32_t channels = opcode == 1 ? 1 : 2;
+        if (!usb_microphone_source_ready(source) ||
+            AUDIO_FORMAT_CHANNELS(configured_format) != channels) return STREAM_CONFLICT;
+        return stream_core_begin(&stream, argument, configured_format);
+    }
     if (argument != stream.session) return STREAM_CONFLICT;
     switch (opcode) {
     case 2: return stream_core_arm(&stream);
@@ -69,7 +172,7 @@ stream_result_t audio_stream_append(audio_source_t source, uint32_t session, uin
                                    const uint8_t *data, size_t size)
 {
     (void)source;
-    if (session != stream.session) return STREAM_CONFLICT;
+    if (offline_selected || audio_protocol_store_busy() || session != stream.session) return STREAM_CONFLICT;
     const stream_result_t result = stream_core_append(&stream, data, size, offset);
     if (result == STREAM_INVALID || result == STREAM_FULL) {
         stream.state = STREAM_FAILED;
@@ -80,18 +183,22 @@ stream_result_t audio_stream_append(audio_source_t source, uint32_t session, uin
 
 static void render_packet(void)
 {
-    if (!stream.usb_active) {
-        uint8_t discard[AUDIO_PACKET_BYTES];
-        stream_core_render(&stream, discard, sizeof(discard));
-        return;
-    }
+    if (!microphone_format) return;
+    const size_t size = usb_microphone_rate() * usb_microphone_channels() * 2u / 1000u;
+    uint8_t discard[AUDIO_MAX_PACKET_BYTES];
     if (mic_count == MIC_QUEUE_PACKETS) {
         mic_head = (mic_head + 1) % MIC_QUEUE_PACKETS;
         mic_count--;
     }
     const size_t tail = (mic_head + mic_count) % MIC_QUEUE_PACKETS;
-    stream_core_render(&stream, mic_packets[tail], AUDIO_PACKET_BYTES);
-    mic_count++;
+    uint8_t *packet = stream.usb_active ? mic_packets[tail] : discard;
+    if (offline_selected) {
+        offline_audio_render(microphone_format, packet, size);
+        if (offline_audio_format() != microphone_format) schedule_profile();
+    } else {
+        stream_core_render(&stream, packet, size);
+    }
+    if (stream.usb_active) mic_count++;
 }
 
 static void set_capture(bool active)
@@ -99,7 +206,7 @@ static void set_capture(bool active)
     stream_core_usb(&stream, active);
     mic_head = mic_count = 0;
     if (active) {
-        memset(mic_packets, 0, 2 * AUDIO_PACKET_BYTES);
+        memset(mic_packets, 0, 2 * sizeof(mic_packets[0]));
         mic_count = 2;
     }
 }
@@ -110,10 +217,11 @@ bool tud_audio_tx_done_pre_load_cb(uint8_t rhport, uint8_t func_id, uint8_t ep_i
     (void)func_id;
     (void)ep_in;
     (void)alt;
-    static const uint8_t silence[AUDIO_PACKET_BYTES];
+    static const uint8_t silence[AUDIO_MAX_PACKET_BYTES];
     const bool queued = mic_count != 0;
     const uint8_t *packet = queued ? mic_packets[mic_head] : silence;
-    const bool written = tud_audio_write(packet, AUDIO_PACKET_BYTES) == AUDIO_PACKET_BYTES;
+    const size_t size = usb_microphone_rate() * usb_microphone_channels() * 2u / 1000u;
+    const bool written = tud_audio_write(packet, size) == size;
     if (written && queued) {
         mic_head = (mic_head + 1) % MIC_QUEUE_PACKETS;
         mic_count--;
@@ -163,6 +271,7 @@ void tud_suspend_cb(bool remote_wakeup)
 {
     (void)remote_wakeup;
     set_capture(false);
+    if (!profile_change_at) audio_stream_set_connected(AUDIO_SOURCE_USB, false);
 }
 
 void tud_resume_cb(void)
@@ -175,6 +284,7 @@ void tud_umount_cb(void)
     mic_selected = false;
     set_capture(false);
     stream_core_stop(&stream);
+    if (!profile_change_at) audio_stream_set_connected(AUDIO_SOURCE_USB, false);
 }
 
 void tud_mount_cb(void)
@@ -189,6 +299,20 @@ void tud_sof_cb(uint32_t frame_count)
     render_packet();
 }
 
+static bool __no_inline_not_in_flash_func(bootsel_pressed)(void)
+{
+    const uint32_t irq = save_and_disable_interrupts();
+    io_rw_32 *select = &ioqspi_hw->io[1].ctrl;
+    const uint32_t saved = *select;
+    *select = (saved & ~IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS) |
+        (GPIO_OVERRIDE_LOW << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB);
+    for (unsigned i = 0; i < 1000; i++) __asm volatile("nop");
+    const bool pressed = (sio_hw->gpio_hi_in & (1u << 1)) == 0;
+    *select = saved;
+    restore_interrupts(irq);
+    return pressed;
+}
+
 int main(void)
 {
     pico_unique_board_id_t id;
@@ -198,9 +322,25 @@ int main(void)
              serial_id[0], serial_id[1], serial_id[2], serial_id[3], serial_id[4], serial_id[5]);
     device_identity_format_names(&identity);
     stream_core_init(&stream, audio_buffer, sizeof(audio_buffer));
+    offline_audio_init(offline_board_flash());
+    offline_selected = offline_audio_format() != 0;
+    configured_format = pico_format_load();
+    microphone_format = offline_selected ? offline_audio_format() : configured_format;
+    stream_core_set_format(&stream, configured_format);
+#ifdef PICO_DEFAULT_LED_PIN
+    gpio_init(PICO_DEFAULT_LED_PIN);
+    gpio_put(PICO_DEFAULT_LED_PIN, false);
+    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
+#endif
     if (!tusb_init()) panic("USB initialization failed");
 
     last_frame = time_us_64();
+    uint64_t next_button_sample = last_frame;
+    bool button_sample = false;
+    bool button_down = false;
+#ifdef PICO_DEFAULT_LED_PIN
+    uint64_t led_started_at = 0;
+#endif
     for (;;) {
         tud_task_ext(0, false);
         if (restart_requested) {
@@ -212,6 +352,43 @@ int main(void)
         // Use the host's USB frame clock even when the microphone is closed.
         // Keep playback advancing if the host suspends the bus.
         const uint64_t now = time_us_64();
+        if (usb_online && now - last_usb_activity > 90000000) audio_stream_set_connected(AUDIO_SOURCE_USB, false);
+        if (now >= next_button_sample) {
+            const bool pressed = bootsel_pressed();
+            if (pressed == button_sample && pressed != button_down) {
+                button_down = pressed;
+                if (!pressed) {
+                    if (usb_online) audio_protocol_request_stream(AUDIO_SOURCE_USB);
+                    else audio_stream_toggle_offline();
+                }
+            }
+            button_sample = pressed;
+            next_button_sample = now + 20000;
+#ifdef PICO_DEFAULT_LED_PIN
+            const bool playing = offline_selected && offline_audio_is_playing();
+            if (!playing) led_started_at = 0;
+            else if (!led_started_at) led_started_at = now;
+            gpio_put(PICO_DEFAULT_LED_PIN, playing && (now - led_started_at) % 2000000 < 1000000);
+#endif
+        }
+        if (profile_change_at && now >= profile_change_at) {
+            if (microphone_format != 0) {
+                tud_disconnect();
+                usb_online = false;
+                mic_selected = false;
+                set_capture(false);
+                microphone_format = 0;
+                profile_change_at = now + 300000;
+            } else {
+                microphone_format = offline_selected ? offline_audio_format() : configured_format;
+                profile_change_at = 0;
+                tud_connect();
+            }
+        }
+        if (microphone_format == 0) {
+            last_frame = now;
+            continue;
+        }
         if (tud_mounted() && !tud_suspended()) continue;
         while (now - last_frame >= 1000) {
             render_packet();
