@@ -100,7 +100,7 @@ function App() {
         <header className="connect-actions">
           <FirmwareButton disabled={connecting} versions={firmwareVersions} />
           <Button asChild variant="ghost" className="min-h-11">
-            <a href="https://github.com/599316527/esp32s3-mic-bridge/releases">
+            <a href="https://github.com/599316527/mic-bridge/releases">
               <IconBrandGithub aria-hidden="true" />
               CLI
             </a>

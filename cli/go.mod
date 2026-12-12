@@ -1,4 +1,4 @@
-module github.com/599316527/esp32s3-mic-bridge/cli
+module github.com/599316527/mic-bridge/cli
 
 go 1.23.8
 

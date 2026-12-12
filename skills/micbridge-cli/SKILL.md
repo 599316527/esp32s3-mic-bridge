@@ -9,7 +9,7 @@ MicBridge 将电脑上的音频送到开发板，再从开发板的原生 USB �
 
 ## 下载并运行 CLI
 
-按操作系统和处理器架构（amd64 或 arm64）选择对应的 CLI 压缩包。[从 GitHub Releases 下载 MicBridge CLI](https://github.com/599316527/esp32s3-mic-bridge/releases)
+按操作系统和处理器架构（amd64 或 arm64）选择对应的 CLI 压缩包。[从 GitHub Releases 下载 MicBridge CLI](https://github.com/599316527/mic-bridge/releases)
 
 在终端中进入二进制所在目录。如果下载的是压缩包，先解压。
 
