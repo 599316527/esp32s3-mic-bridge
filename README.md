@@ -89,7 +89,7 @@ The Mac keeps its existing network; firmware does not enable Wi-Fi.
 Open the **Offline** tab and connect your device. Choose playlist files or add
 files for this download only, then select the output sample rate and channel count.
 Turn on **Compress** to store lossy Opus at 32 kbps for mono or 64 kbps for
-stereo. Compression requires firmware v0.2.14 or newer on ESP32-S3 or Pico and
+stereo. Compression requires firmware v0.2.14 or newer and
 a browser with WebCodecs Opus encoding support. Leave it off for PCM16 replay.
 Use **Append** to keep existing audio. Turn it off to replace all saved audio.
 If only part of the last file fits, MicBridge saves that part.
@@ -190,26 +190,34 @@ file, use `--manifest tracks.json` with a JSON array such as:
 ]
 ```
 
-Flash the browser's firmware with `micbridge flash esp32s3 --port /dev/cu.usbmodem...`
-or `micbridge flash pico` with the Pico in BOOTSEL mode. Add `--source web/dist`
-to use a local Docker build. `--erase-flash` also removes the board's offline
-audio and settings. Install [esptool v5](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html)
-for ESP32-S3 flashing or [picotool](https://github.com/raspberrypi/picotool) for
-Pico flashing. `micbridge version` reports the version shared by the CLI and
-firmware built from this checkout.
+Flash the same firmware as the browser with the CLI:
+
+- `micbridge flash esp32s3 --port /dev/cu.usbmodem...` for YD-ESP32-S3.
+- `micbridge flash sticks3 --port /dev/cu.usbmodem...` for StickS3 in download mode.
+- `micbridge flash pico` for Raspberry Pi Pico in BOOTSEL mode.
+
+Add `--source web/dist` to use a local Docker build. `--erase-flash` also removes
+the board's offline audio and settings. Install [esptool v5](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html)
+for YD-ESP32-S3 and StickS3, or [picotool](https://github.com/raspberrypi/picotool)
+for Pico. `micbridge version` reports the shared CLI and firmware version.
 
 ## Build with Docker
 
 Requires a running Docker engine. The build script uses `espressif/idf:v5.5.1`
-for ESP32-S3 and Pico SDK 2.2.0 for Raspberry Pi Pico.
+for YD-ESP32-S3 and StickS3, and Pico SDK 2.2.0 for Raspberry Pi Pico.
 
 ```sh
 sh scripts/build.sh
 ```
 
-Firmware is generated in `build/`. The build also packages
-`web/dist/firmware.json` for ESP32-S3 and `web/dist/micbridge-rp2040.uf2`
-for Raspberry Pi Pico. `web/dist/firmware-version.json` describes both images.
+Firmware is generated in `build/`. The build packages `firmware.json`,
+`firmware-sticks3.json`, and `micbridge-rp2040.uf2` in `web/dist/` alongside
+`firmware-version.json` for all three boards.
+
+The [GitHub Releases](https://github.com/599316527/mic-bridge/releases) firmware
+assets are generated in `build/release-v<version>/`. Flash the board-specific
+`micbridge-firmware-esp32s3-*.bin` or `micbridge-firmware-sticks3-*.bin` at `0x0`.
+Copy `micbridge-firmware-rp2040-*.uf2` to `RPI-RP2` in BOOTSEL mode.
 
 ## Build and flash M5Stack StickS3
 
@@ -269,6 +277,9 @@ or Edge. Click **Flash firmware** in the top-right corner of the MicBridge home 
 
 - **ESP32-S3 N16R8**. Connect the COM Type-C port with a USB data cable, choose
   **ESP32-S3**, then choose the serial port under **Select port and flash**.
+- **M5Stack StickS3**. Connect the USB-C data port. Hold the power button until
+  the green LED blinks, then release it. Choose **M5Stack StickS3** and select
+  the serial port under **Select port and flash**.
 - **Raspberry Pi Pico (RP2040)**. Hold **BOOTSEL** while connecting the USB data
   cable. Choose **Raspberry Pi Pico**, click **Select Pico and flash**, then
   select **RP2 Boot**. On Windows, direct WebUSB flashing requires WinUSB on

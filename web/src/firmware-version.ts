@@ -3,9 +3,11 @@ import { z } from "zod";
 export const firmwareVersionSchema = z.string().regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/);
 const firmwareVersionsSchema = z.object({
   version: firmwareVersionSchema,
+  sticks3: z.object({ version: firmwareVersionSchema }).optional(),
   pico: z.object({ version: firmwareVersionSchema, sha256: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
 });
 export type FirmwareVersions = z.infer<typeof firmwareVersionsSchema>;
+export type SerialFirmwareBoard = "esp32" | "sticks3";
 export const picoBootDevice = { vendorId: 0x2e8a, productId: 0x0003 };
 
 export async function readBundledFirmwareVersions(signal: AbortSignal): Promise<FirmwareVersions> {

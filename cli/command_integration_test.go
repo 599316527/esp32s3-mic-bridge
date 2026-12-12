@@ -82,6 +82,7 @@ func TestFlashingUsesPackagedImages(t *testing.T) {
 	stub := `#!/bin/sh
 printf '%s %s\n' "${0##*/}" "$*" >> "$MICBRIDGE_QA_FLASH_LOG"
 case "$*" in
+  *"--port fixture-sticks3 "*flash-id*) printf 'ESP32-S3-PICO-1 (LGA56)\nEmbedded PSRAM 8MB\nDetected flash size: 8MB\n' ;;
   *flash-id*) printf 'Embedded PSRAM 8MB\nDetected flash size: 16MB\n' ;;
 esac
 `
@@ -92,6 +93,7 @@ esac
 	}
 	for _, args := range [][]string{
 		{"esp32s3", "--port", "fixture-port", "--manual-boot"},
+		{"sticks3", "--port", "fixture-sticks3"},
 		{"pico", "--boot-serial", "fixture-board"},
 	} {
 		cmd := flashCommand()
@@ -102,6 +104,13 @@ esac
 			t.Fatal(err)
 		}
 	}
+	wrongBoard := flashCommand()
+	wrongBoard.SetOut(io.Discard)
+	wrongBoard.SetErr(io.Discard)
+	wrongBoard.SetArgs([]string{"sticks3", "--port", "fixture-port", "--source", source})
+	if err := wrongBoard.Execute(); err == nil || !strings.Contains(err.Error(), "expected a sticks3 board") {
+		t.Fatalf("expected StickS3 to reject the 16 MB board, got %v", err)
+	}
 	data, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatal(err)
@@ -109,10 +118,15 @@ esac
 	commands := string(data)
 	for _, want := range []string{"esptool --chip esp32s3 --port fixture-port --before no-reset --after no-reset flash-id",
 		"write-flash --flash-size 16MB --flash-mode dio --flash-freq 80m --erase-all",
+		"esptool --chip esp32s3 --port fixture-sticks3 --before usb-reset --after no-reset flash-id",
+		"--port fixture-sticks3 --before usb-reset --after watchdog-reset --baud 115200 write-flash --flash-size 8MB --flash-mode dio --flash-freq 80m --erase-all",
 		"picotool erase --all --vid 0x2e8a --pid 0x0003 --ser fixture-board",
 		".uf2 -v -x --vid 0x2e8a --pid 0x0003 --ser fixture-board"} {
 		if !strings.Contains(commands, want) {
 			t.Fatalf("expected %q in %s", want, commands)
 		}
+	}
+	if strings.Count(commands, "write-flash") != 2 {
+		t.Fatalf("unexpected serial writes after rejecting the wrong board: %s", commands)
 	}
 }

@@ -55,11 +55,12 @@ MicBridge 将电脑上的音频送到开发板，再从开发板的原生 USB �
 
 下载默认追加，最后一首仅写入剩余空间可容纳的部分。`--overwrite` 覆盖全部离线音频。`offline list` 查看设备文件及编号，`offline delete 1 3` 删除指定文件。`download --delete 1,3 new.wav` 在一次操作中删除并写入，加 `--plan` 可先预览空间占用。
 
-执行 `micbridge disconnect` 后，按 ESP32-S3 的 BOOT 或 Pico 的 BOOTSEL 播放或暂停离线音频。
+执行 `micbridge disconnect` 后，按 ESP32-S3 的 BOOT、StickS3 的正面按键（KEY1）或 Pico 的 BOOTSEL 播放或暂停离线音频。
 
 ## 刷固件
 
 - ESP32-S3 使用 `micbridge flash esp32s3 --port 串口节点`，要求 PATH 中有 esptool v5。手动进入下载模式后可加 `--manual-boot`。
+- StickS3 用 USB-C 数据线连接，长按电源键直到绿色 LED 闪烁，松开后运行 `micbridge flash sticks3 --port 串口节点`，同样需要 esptool v5。
 - Pico 进入 BOOTSEL 后使用 `micbridge flash pico`，要求 PATH 中有 picotool。
 - 加 `--source web/dist` 使用本地构建。加 `--erase-flash` 清空设备内的离线音频和设置。
 - `micbridge version` 查看 CLI 和同一发行版的固件版本。

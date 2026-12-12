@@ -38,9 +38,11 @@ The theme follows the system. The controls use shadcn/ui Button, Popover and Swi
 Primary action: connect MicBridge, then add audio or play the prepared playlist.
 Show track name, duration, reorder handle and the current track waveform. Put the loop switch in the settings popover. Show connection and recovery actions in the banner.
 
-The footer's flash button opens a dialog with a COM-port illustration and the
-latest firmware version. The dialog opens the browser's serial picker and shows
-the current stage, progress, result, and retry action.
+The footer's flash button opens a dialog with a board selector and the selected
+firmware version. YD-ESP32-S3 shows its COM-port illustration, StickS3 shows
+download-mode instructions, and Pico shows BOOTSEL instructions. The dialog opens
+the browser's serial or USB picker and shows the current stage, progress, result,
+and retry action.
 
 ## Components and behavior
 
@@ -96,7 +98,7 @@ during preload and playback. Stop retains the playlist.
 | Playing or paused | Current waveform and transport controls | Play, pause or stop | Chunks with backpressure |
 | Disconnected | Playlist retained and reconnect button shown | Reconnect | Reopen the selected Bluetooth or USB device |
 | Help open | Product, replay testing, and setup instructions | Close the drawer | None |
-| Ready to flash | Firmware version, COM-port illustration and flash action in the dialog | Select a port or close | None until the user acts |
+| Ready to flash | Board selector, firmware version, board-specific instructions and flash action | Select a board and open the device picker, or close | None until the user acts |
 | Serial unavailable | Web Serial support message in the dialog | Close the dialog | None |
 | Serial picker open | Waiting for a port | Select or cancel in the browser | Web Serial permission request |
 | Preparing firmware | Loading or connecting status | Wait | Fetch bundled image and detect the board |

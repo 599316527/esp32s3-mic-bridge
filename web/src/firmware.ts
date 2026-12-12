@@ -2,7 +2,7 @@ import { md5 } from "@noble/hashes/legacy.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { ESPRESSIF_VID, ESPLoader, Transport, USB_JTAG_SERIAL_PID } from "esptool-js";
 import { z } from "zod";
-import { firmwareVersionSchema } from "./firmware-version";
+import { firmwareVersionSchema, type SerialFirmwareBoard } from "./firmware-version";
 import { messages } from "./i18n";
 import { LocalizedError } from "./ui-error";
 
@@ -12,7 +12,7 @@ export { LocalizedError as FlashError } from "./ui-error";
 const firmwareSchema = z.object({
   version: firmwareVersionSchema,
   chip: z.literal("esp32s3"),
-  flash_size: z.literal("16MB"),
+  flash_size: z.enum(["16MB", "8MB"]),
   flash_mode: z.literal("dio"),
   flash_freq: z.literal("80m"),
   parts: z.array(z.object({
@@ -33,12 +33,13 @@ export type FlashProgress =
   | { readonly phase: "connecting" | "erasing" | "verifying" }
   | { readonly phase: "writing"; readonly percent: number };
 
-export async function flashFirmware(port: SerialPort, expectedVersion: string,
+export async function flashFirmware(port: SerialPort, board: SerialFirmwareBoard, expectedVersion: string,
   update: (state: FlashProgress) => void, eraseAll = false): Promise<void> {
+  const sticks3 = board === "sticks3";
   const signal = AbortSignal.timeout(60000);
   let manifest: unknown;
   try {
-    const response = await fetch("/firmware.json", { cache: "no-store", signal });
+    const response = await fetch(sticks3 ? "/firmware-sticks3.json" : "/firmware.json", { cache: "no-store", signal });
     if (!response.ok) throw new FirmwareError(messages.flash.unavailable);
     manifest = await response.json();
   } catch (error) {
@@ -48,7 +49,9 @@ export async function flashFirmware(port: SerialPort, expectedVersion: string,
     throw new FirmwareError(message, { cause: error });
   }
   const parsed = firmwareSchema.safeParse(manifest);
-  if (!parsed.success) throw new FirmwareError(messages.flash.invalid);
+  if (!parsed.success || parsed.data.flash_size !== (sticks3 ? "8MB" : "16MB")) {
+    throw new FirmwareError(messages.flash.invalid);
+  }
   const firmware = parsed.data;
   if (firmware.version !== expectedVersion) throw new FirmwareError(messages.flash.versionChanged);
   const fileArray = firmware.parts.map(({ address, data }) => ({
@@ -58,23 +61,26 @@ export async function flashFirmware(port: SerialPort, expectedVersion: string,
   const totalBytes = fileArray.reduce((sum, part) => sum + part.data.length, 0);
   const { usbVendorId, usbProductId } = port.getInfo();
   const nativeSerial = usbVendorId === ESPRESSIF_VID && usbProductId === USB_JTAG_SERIAL_PID;
+  const manualBoot = sticks3 || nativeSerial;
   const transport = new Transport(port);
-  const loader = new ESPLoader({ transport, baudrate: nativeSerial ? 115200 : 460800 });
+  const loader = new ESPLoader({ transport, baudrate: manualBoot ? 115200 : 460800 });
 
   update({ phase: "connecting" });
   try {
     try {
-      await loader.main(nativeSerial ? "no_reset" : "default_reset");
+      await loader.main(manualBoot ? "no_reset" : "default_reset");
     } catch (error) {
-      const hint = nativeSerial ? messages.flash.nativeConnectFailed : messages.flash.connectFailed;
+      const hint = sticks3 ? messages.flash.sticks3ConnectFailed :
+        nativeSerial ? messages.flash.nativeConnectFailed : messages.flash.connectFailed;
       throw new FirmwareError(hint, { cause: error });
     }
     const isTarget = !loader.secureDownloadMode && loader.chip.CHIP_NAME === "ESP32-S3" &&
       (await loader.detectFlashSize()) === firmware.flash_size &&
-      (await loader.chip.getChipFeatures(loader)).some(feature => feature.startsWith("Embedded PSRAM 8MB"));
+      (await loader.chip.getChipFeatures(loader)).some(feature => feature.startsWith("Embedded PSRAM 8MB")) &&
+      (!sticks3 || (await loader.chip.getChipDescription(loader)).startsWith("ESP32-S3-PICO-1 "));
     if (!isTarget) {
       await restartBoard(transport);
-      throw new FirmwareError(messages.flash.wrongBoard);
+      throw new FirmwareError(sticks3 ? messages.flash.sticks3WrongBoard : messages.flash.wrongBoard);
     }
     if (eraseAll && !loader.IS_STUB) throw new FirmwareError(messages.flash.eraseFailed);
     update(eraseAll ? { phase: "erasing" } : { phase: "writing", percent: 0 });

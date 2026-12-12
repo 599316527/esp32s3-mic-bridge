@@ -22,11 +22,12 @@ docker run --rm \
 for action do
     case "$action" in
         build|all)
+            sh "$project_dir/scripts/build-sticks3.sh"
             sh "$project_dir/scripts/build-rp2040.sh"
             exec docker run --rm \
                 --mount "type=bind,src=$project_dir,dst=/project" \
-                -w /project -u "$(id -u):$(id -g)" --entrypoint python3 \
-                espressif/idf:v5.5.1 scripts/package-firmware.py
+                -w /project -u "$(id -u):$(id -g)" -e HOME=/tmp \
+                espressif/idf:v5.5.1 python3 scripts/package-firmware.py
             ;;
     esac
 done
