@@ -1,17 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  closestCenter, DndContext, KeyboardSensor, pointerWithin, PointerSensor, useSensor, useSensors,
-} from "@dnd-kit/core";
-import type { CollisionDetection } from "@dnd-kit/core";
-import {
-  SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
-import {
   IconBluetooth, IconBrandGithub, IconBroadcast, IconChevronDown,
-  IconDeviceLaptop, IconDevices, IconDownload, IconGripVertical, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled,
-  IconPlus, IconTrash, IconUsb,
+  IconDeviceLaptop, IconDevices, IconDownload, IconLoader2, IconPlayerPauseFilled, IconPlayerStopFilled,
+  IconPlus, IconUsb,
 } from "@tabler/icons-react";
 import type { ConnectionKind } from "./api";
 import { ConnectionDemo } from "./connection-demo";
@@ -26,17 +18,17 @@ import { feedback } from "./feedback";
 import { FeedbackHost } from "./feedback-host";
 import { FirmwareButton } from "./firmware-dialog";
 import { readBundledFirmwareVersions, type FirmwareVersions } from "./firmware-version";
-import { formatDuration, formatStorage } from "./format";
+import { formatDuration } from "./format";
 import { HelpAccordion } from "./help-accordion";
 import { language, messages } from "./i18n";
 import { OfflinePage } from "./offline-page";
 import { player } from "./player";
-import type { Track } from "./player";
 import { SettingsButton } from "./settings-button";
+import { StreamOptions } from "./stream-options";
+import { StreamPlaylist } from "./stream-playlist";
 import { Waveform } from "./waveform";
 
-type PlayerState = ReturnType<typeof player.snapshot>;
-const detectTrack: CollisionDetection = args => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args);
+const zeroWaveform = new Uint8Array(512);
 
 function Brand({ intro }: { intro?: string }) {
   return (
@@ -49,53 +41,6 @@ function Brand({ intro }: { intro?: string }) {
         {intro && <span className="brand-intro">{intro}</span>}
       </div>
     </div>
-  );
-}
-
-function TrackRow({ track, state }: { track: Track; state: PlayerState }) {
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
-    useSortable({ id: track.id });
-  const current = state.currentId === track.id;
-  const waveform = current ? state.waveform : undefined;
-  const duration = track.duration === undefined ? "—" : formatDuration(track.duration);
-  return (
-    <li
-      ref={setNodeRef} className="track-row"
-      style={{ transform: CSS.Transform.toString(transform), transition }}
-      data-dragging={isDragging || undefined}
-      aria-current={current || undefined}
-    >
-      <Button
-        type="button" size="icon" variant="ghost" className="drag-handle"
-        ref={setActivatorNodeRef} {...attributes} {...listeners}
-        aria-label={messages.reorderTrack(track.file.name)}
-      >
-        <IconGripVertical aria-hidden="true" />
-      </Button>
-      <FileName className="track-name" name={track.file.name} />
-      <span className="track-duration">
-        {waveform && (
-          <>
-            <span className="sr-only">{messages.playedTime} </span>
-            {formatDuration(state.progress?.played ?? 0)}
-            {" / "}
-            <span className="sr-only">{messages.loadedTime} </span>
-            {formatDuration(state.progress?.received ?? 0)}
-            {" / "}
-            <span className="sr-only">{messages.totalTime} </span>
-          </>
-        )}
-        {duration}
-      </span>
-      <Button
-        type="button" size="icon-sm" variant="ghost" className="track-delete"
-        aria-label={messages.deleteTrack(track.file.name)} title={messages.deleteAudio} disabled={state.controlling}
-        onClick={() => void player.removeTracks(track.id)}
-      >
-        <IconTrash aria-hidden="true" />
-      </Button>
-      {waveform && <Waveform levels={waveform} progress={state.progress} />}
-    </li>
   );
 }
 
@@ -133,16 +78,13 @@ function App() {
     });
     return () => request.abort();
   }, []);
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
   const online = state.devices.some(device => device.state === "online");
   const connecting = state.choosing !== undefined;
   const connectDevice = (kind: ConnectionKind): void => {
     if (bundledVersion) void player.connect(kind, bundledVersion, connectionTab === "offline" ? "offline" : "stream");
   };
   const playing = state.phase === "playing";
+  const currentTrack = state.tracks.find(track => track.id === state.currentId);
   const underrun = playing && !!state.progress?.underrun;
   useEffect(() => {
     if (underrun) feedback.toast("warning", messages.errors.underrun);
@@ -150,7 +92,6 @@ function App() {
   const loading = online && state.phase === "preloading";
   const playbackAction = playing ? messages.pause : messages.stream;
   const add = () => filePicker.current?.click();
-  const trackName = (id: number | string) => state.tracks.find(track => track.id === id)?.file.name ?? String(id);
 
   const offlineDevice = state.mode === "offline" ? state.devices[0] : undefined;
   if (!state.entered || state.mode === "offline" && !offlineDevice) {
@@ -280,63 +221,31 @@ function App() {
         <div className="banner-inner">
           <div className="banner-group banner-start">
             <Brand />
-            {state.tracks.length > 0 && (
-              <ButtonGroup className="banner-add" aria-label={messages.playlistActions}>
-                <Button
-                  type="button" size="sm" variant="outline" className="banner-add-main"
-                  aria-label={messages.addAudio} title={messages.addAudio} disabled={state.controlling} onClick={add}
-                >
-                  <IconPlus aria-hidden="true" /><span>{messages.addAudio}</span>
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button" size="icon-sm" variant="outline"
-                      className="w-7 data-[state=open]:bg-accent"
-                      aria-label={messages.morePlaylistActions} title={messages.morePlaylistActions} disabled={state.controlling}
-                    >
-                      <IconChevronDown aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    side="bottom" align="end" sideOffset={6} collisionPadding={12}
-                    aria-describedby="playlist-storage-usage" className="border-border"
-                  >
-                    <DropdownMenuGroup>
-                      <DropdownMenuItem variant="destructive" onSelect={() => void player.removeTracks()}>
-                        <IconTrash aria-hidden="true" />{messages.clearPlaylist}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem id="playlist-storage-usage" disabled
-                        className="tabular-nums text-muted-foreground data-[disabled]:opacity-100">
-                        {messages.storageUsage(state.storedBytes === undefined ? "—" : formatStorage(state.storedBytes))}
-                      </DropdownMenuItem>
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </ButtonGroup>
-            )}
           </div>
-          <div className="transport" role="group" aria-label={messages.controls}>
-            <Button
-              type="button" variant="ghost" className="transport-play"
-              aria-label={playbackAction} title={playbackAction}
-              disabled={!online || loading || state.controlling || state.tracks.length === 0}
-              onClick={() => void player.togglePlayback()}
-            >
-              {loading
-                ? <IconLoader2 className="size-5 animate-spin" aria-hidden="true" />
-                : playing
-                  ? <IconPlayerPauseFilled className="size-5" aria-hidden="true" />
-                  : <IconBroadcast className="size-5" aria-hidden="true" />}
-              <span>{playbackAction}</span>
-            </Button>
-            <Button
-              type="button" size="icon" variant="ghost" className="transport-stop" aria-label={messages.stop} title={messages.stop}
-              disabled={state.controlling || state.phase === "idle" || state.phase === "done"}
-              onClick={() => void player.stop()}
-            >
-              <IconPlayerStopFilled aria-hidden="true" />
-            </Button>
+          <div className="banner-transport">
+            <StreamOptions state={state} />
+            <div className="transport" role="group" aria-label={messages.controls}>
+              <Button
+                type="button" variant="ghost" className="transport-play"
+                aria-label={playbackAction} title={playbackAction}
+                disabled={!online || loading || state.controlling || state.tracks.length === 0}
+                onClick={() => void player.togglePlayback()}
+              >
+                {loading
+                  ? <IconLoader2 className="size-5 animate-spin" aria-hidden="true" />
+                  : playing
+                    ? <IconPlayerPauseFilled className="size-5" aria-hidden="true" />
+                    : <IconBroadcast className="size-5" aria-hidden="true" />}
+                <span>{playbackAction}</span>
+              </Button>
+              <Button
+                type="button" size="icon" variant="ghost" className="transport-stop" aria-label={messages.stop} title={messages.stop}
+                disabled={state.controlling || state.phase === "idle" || state.phase === "done"}
+                onClick={() => void player.stop()}
+              >
+                <IconPlayerStopFilled aria-hidden="true" />
+              </Button>
+            </div>
           </div>
           <div className="banner-group banner-end">
             <DeviceControls state={state} versions={firmwareVersions ?? undefined} />
@@ -352,27 +261,21 @@ function App() {
             <Button type="button" disabled={state.controlling} onClick={add}><IconPlus aria-hidden="true" />{messages.addAudio}</Button>
           </>
         ) : (
-          <DndContext
-            sensors={sensors} collisionDetection={detectTrack}
-            accessibility={{
-              screenReaderInstructions: { draggable: messages.drag.instructions },
-              announcements: {
-                onDragStart: ({ active }) => messages.drag.start(trackName(active.id)),
-                onDragOver: ({ active, over }) => over && over.id !== active.id
-                  ? messages.drag.over(trackName(active.id), trackName(over.id)) : undefined,
-                onDragEnd: ({ active, over }) => over
-                  ? messages.drag.end(trackName(active.id)) : messages.drag.cancel(trackName(active.id)),
-                onDragCancel: ({ active }) => messages.drag.cancel(trackName(active.id)),
-              },
-            }}
-            onDragEnd={({ active, over }) => { if (over) player.reorder(String(active.id), String(over.id)); }}
-          >
-            <SortableContext items={state.tracks.map(track => track.id)} strategy={verticalListSortingStrategy}>
-              <ol className="playlist">
-                {state.tracks.map(track => <TrackRow key={track.id} track={track} state={state} />)}
-              </ol>
-            </SortableContext>
-          </DndContext>
+          <>
+            <section className="current-track" aria-label={messages.currentAudio}>
+              <div className="current-track-header" data-empty={!currentTrack || undefined}>
+                <FileName className="track-name" name={currentTrack?.file.name ?? "\u00a0"} />
+                <span className="track-duration">
+                  <span className="sr-only">{messages.playedTime} </span>{formatDuration(state.progress?.played ?? 0)}
+                  {" / "}<span className="sr-only">{messages.loadedTime} </span>{formatDuration(state.progress?.received ?? 0)}
+                  {" / "}<span className="sr-only">{messages.totalTime} </span>{currentTrack?.duration === undefined ? "—" : formatDuration(currentTrack.duration)}
+                </span>
+              </div>
+              <Waveform levels={state.waveform ?? zeroWaveform} progress={state.progress}
+                onSeek={currentTrack && online && !state.controlling ? player.seek : undefined} />
+            </section>
+            <StreamPlaylist state={state} onAdd={add} />
+          </>
         )}
       </main>
     </>

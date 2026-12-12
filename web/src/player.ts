@@ -11,8 +11,8 @@ import type { DownloadFile } from "./offline-transfer";
 import { readPlaylist, writePlaylist } from "./playlist-storage";
 import type { SavedTrack } from "./playlist-storage";
 import { readPreferences, savePreferences } from "./preferences";
-import type { Preferences } from "./preferences";
-import { createTrackStream } from "./track-stream";
+import type { PlaybackMode, Preferences } from "./preferences";
+import { createTrackAudio, createTrackStream } from "./track-stream";
 import type { TrackState } from "./track-stream";
 import { LocalizedError, localizedMessage } from "./ui-error";
 import { stopDevice } from "./upload";
@@ -35,9 +35,9 @@ let state: PlayerState = {
   phase: "idle", controlling: false, storedBytes: undefined, ...readPreferences(),
 };
 const listeners = new Set<() => void>();
-const played = new Set<string>();
 let restoration: Promise<void> | undefined;
 let active: ReturnType<typeof createTrackStream> | undefined;
+let upcoming: { id: string; audio: ReturnType<typeof createTrackAudio> } | undefined;
 
 function publish(change: Partial<PlayerState>): void {
   state = { ...state, ...change };
@@ -122,6 +122,7 @@ function addFiles(files: readonly File[]): void {
   publish({ tracks });
   savePlaylist(tracks);
   added.forEach(readDuration);
+  preloadNext();
   preloadFirst();
 }
 
@@ -135,33 +136,62 @@ function reorder(source: string, target: string): void {
   tracks.splice(to, 0, track);
   publish({ tracks });
   savePlaylist(tracks);
+  preloadNext();
   preloadFirst();
+}
+
+function nextTrack(id: string): Track | undefined {
+  const index = state.tracks.findIndex(track => track.id === id);
+  if (index < 0) return;
+  if (state.playbackMode === "single") return state.tracks[index];
+  return state.tracks[index + 1] ?? (state.playbackMode === "all" ? state.tracks[0] : undefined);
+}
+
+function clearUpcoming(): void {
+  upcoming?.audio.close();
+  upcoming = undefined;
+}
+
+function preloadNext(): void {
+  if (state.playbackMode === "single") {
+    clearUpcoming();
+    return;
+  }
+  if (state.phase !== "playing" || !state.currentId || !state.progress || state.progress.total - state.progress.played > 5) return;
+  const track = nextTrack(state.currentId);
+  if (upcoming?.id === track?.id) return;
+  clearUpcoming();
+  if (!track) return;
+  const audio = createTrackAudio(track.file);
+  upcoming = { id: track.id, audio };
+  void Promise.all([...onlineLinks().values()].flatMap(link => link
+    ? [audio.preload({ sampleRate: state.compress ? 48000 : link.sampleRate, channels: link.channels })] : []))
+    .catch(error => { if (upcoming?.audio === audio) console.warn("Could not preload the next audio", error); });
 }
 
 function clearTrack(phase: "idle" | "done"): void {
   active?.close();
   active = undefined;
-  played.clear();
+  clearUpcoming();
   publish({ phase, currentId: undefined, waveform: undefined, progress: undefined });
 }
 
 function loadTrack(track: Track, autoplay: boolean): void {
+  const audio = upcoming?.id === track.id ? upcoming.audio : createTrackAudio(track.file);
+  if (upcoming?.audio === audio) upcoming = undefined;
+  else clearUpcoming();
   active?.close();
-  const run = createTrackStream(track.file, autoplay, state.compress, {
+  const run = createTrackStream(audio, autoplay, state.compress, {
     update(snapshot) {
       const duration = snapshot.progress?.total;
       if (duration && state.tracks.find(item => item.id === track.id)?.duration !== duration) {
         setDuration(track.id, duration);
       }
       publish(snapshot);
+      preloadNext();
     },
     ended() {
-      played.add(track.id);
-      let next = state.tracks.find(item => !played.has(item.id));
-      if (!next && state.loop) {
-        played.clear();
-        next = state.tracks[0];
-      }
+      const next = nextTrack(track.id);
       if (next) loadTrack(next, true);
       else clearTrack("done");
     },
@@ -222,13 +252,15 @@ async function stop(): Promise<boolean> {
   return failure === undefined;
 }
 
-async function removeTracks(id?: string): Promise<void> {
+async function removeTracks(id?: string | readonly string[]): Promise<void> {
   if (state.controlling || state.tracks.length === 0) return;
-  const tracks = id === undefined ? [] : state.tracks.filter(track => track.id !== id);
+  const ids = id === undefined ? undefined : new Set(typeof id === "string" ? [id] : id);
+  const tracks = ids === undefined ? [] : state.tracks.filter(track => !ids.has(track.id));
   if (tracks.length === state.tracks.length) return;
-  const stopsPlayback = id === undefined || id === state.currentId;
+  const stopsPlayback = ids === undefined || state.currentId !== undefined && ids.has(state.currentId);
   publish({ tracks });
   savePlaylist(tracks);
+  preloadNext();
   if (stopsPlayback) {
     if (await stop()) preloadFirst();
   }
@@ -296,9 +328,21 @@ export const player = {
   addFiles,
   removeTracks,
   reorder,
-  setLoop(loop: boolean) {
-    publish({ loop });
+  setPlaybackMode(playbackMode: PlaybackMode) {
+    publish({ playbackMode });
     savePreferences(state);
+    preloadNext();
+  },
+  async playTrack(id: string): Promise<void> {
+    if (state.controlling || !state.devices.some(device => device.state === "online")) return;
+    const track = state.tracks.find(track => track.id === id);
+    if (track && await stop()) loadTrack(track, true);
+  },
+  seek(seconds: number) {
+    if (!active || state.controlling || !state.progress || !Number.isFinite(seconds) ||
+        !state.devices.some(device => device.state === "online")) return;
+    clearUpcoming();
+    active.seek(seconds);
   },
   canChangeCompression: () => !state.controlling && !active?.started(),
   async setCompression(compress: boolean) {

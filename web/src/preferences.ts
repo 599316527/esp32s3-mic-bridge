@@ -2,8 +2,10 @@ import { z } from "zod";
 import { sampleRates } from "./api";
 
 const key = "micbridge:preferences";
+export const playbackModes = ["none", "all", "single"] as const;
+export type PlaybackMode = typeof playbackModes[number];
 const schema = z.object({
-  loop: z.boolean().default(false).catch(false),
+  playbackMode: z.enum(playbackModes).default("none").catch("none"),
   compress: z.boolean().default(false).catch(false),
   autoReconnect: z.boolean().default(true).catch(true),
 });
@@ -27,7 +29,9 @@ export type OfflinePreferences = Readonly<z.infer<typeof offlineSchema>>;
 
 export function readPreferences(): Preferences {
   try {
-    const value = schema.safeParse(JSON.parse(localStorage.getItem(key) ?? "{}"));
+    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
+    if (stored?.playbackMode === undefined && stored?.loop === true) stored.playbackMode = "all";
+    const value = schema.safeParse(stored);
     if (value.success) return value.data;
   } catch (error) {
     console.warn("Could not read MicBridge preferences", error);
@@ -35,9 +39,9 @@ export function readPreferences(): Preferences {
   return schema.parse({});
 }
 
-export function savePreferences({ loop, compress, autoReconnect }: Preferences): void {
+export function savePreferences({ playbackMode, compress, autoReconnect }: Preferences): void {
   try {
-    localStorage.setItem(key, JSON.stringify({ loop, compress, autoReconnect }));
+    localStorage.setItem(key, JSON.stringify({ playbackMode, compress, autoReconnect }));
   } catch (error) {
     console.warn("Could not save MicBridge preferences", error);
   }

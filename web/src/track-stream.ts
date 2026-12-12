@@ -1,7 +1,8 @@
 import type { AudioConnection, AudioStatus } from "./api";
 import { messages } from "./i18n";
 import { streamOpus, streamOpusFirmwareVersion, supportsStreamOpus } from "./offline-opus";
-import { decodeFile, waveformLevels } from "./pcm";
+import { openPCMFile } from "./pcm";
+import type { AudioFormat, PCMSource } from "./pcm";
 import { LocalizedError, localizedMessage } from "./ui-error";
 import { continuePreloading, play, prepare, stopDevice } from "./upload";
 import type { UploadAudio } from "./upload";
@@ -38,11 +39,31 @@ type TrackEvents = {
   readonly failed: () => void;
 };
 
-export function createTrackStream(file: File, autoplay: boolean, compress: boolean, events: TrackEvents) {
-  const participants = new Map<string, Participant>();
-  const audioByFormat = new Map<string, Promise<ArrayBuffer>>();
-  const encoded = new Map<string, ReturnType<typeof streamOpus>>();
+export function createTrackAudio(file: File) {
+  const audioByFormat = new Map<string, Promise<PCMSource>>();
   const encoding = new AbortController();
+  const audio = {
+    file,
+    get(format: AudioFormat) {
+      const key = `${format.sampleRate}:${format.channels}`;
+      let source = audioByFormat.get(key);
+      if (!source) {
+        source = openPCMFile(file, format, encoding.signal);
+        audioByFormat.set(key, source);
+      }
+      return source;
+    },
+    async preload(format: AudioFormat) {
+      const source = await audio.get(format);
+      await source.read(0, Math.min(source.byteLength, format.sampleRate * format.channels * 2 * 3), encoding.signal);
+    },
+    close() { encoding.abort(); audioByFormat.clear(); },
+  };
+  return audio;
+}
+
+export function createTrackStream(audio: ReturnType<typeof createTrackAudio>, autoplay: boolean, compress: boolean, events: TrackEvents) {
+  const participants = new Map<string, Participant>();
   let waveform: Uint8Array | undefined;
   let duration = 0;
   let progress: TrackProgress | undefined;
@@ -50,6 +71,7 @@ export function createTrackStream(file: File, autoplay: boolean, compress: boole
   let paused = false;
   let controlling = false;
   let closed = false;
+  let startAt = 0;
 
   const active = () => [...participants.values()].filter(unit => unit.stage !== "offline" && unit.stage !== "failed");
   const ready = () => active().every(unit => unit.stage !== "loading");
@@ -86,7 +108,7 @@ export function createTrackStream(file: File, autoplay: boolean, compress: boole
     }
     const playing = requested && connected.some(unit => unit.stage === "streaming" || unit.stage === "done");
     const phase = paused ? "paused" : playing ? "playing" : requested || !connected.length || !ready() ? "preloading" : "ready";
-    events.update({ phase, waveform, progress });
+    events.update({ phase, waveform: waveform?.slice(), progress });
   }
 
   async function feed(unit: Participant, previous?: Participant): Promise<void> {
@@ -106,16 +128,10 @@ export function createTrackStream(file: File, autoplay: boolean, compress: boole
       const channels = link.channels;
       const frameBytes = channels * 2;
       const bytesPerSecond = rate * frameBytes;
-      const key = `${rate}:${channels}`;
-      let audio = audioByFormat.get(key);
-      if (!audio) {
-        audio = decodeFile(file, { sampleRate: rate, channels });
-        audioByFormat.set(key, audio);
-      }
-      const pcm = await audio;
+      const pcm = await audio.get({ sampleRate: rate, channels });
       signal.throwIfAborted();
       if (!waveform) {
-        waveform = waveformLevels(pcm);
+        waveform = pcm.waveform;
         duration = pcm.byteLength / bytesPerSecond;
       }
       const retained = await stopDevice(link, signal);
@@ -133,13 +149,7 @@ export function createTrackStream(file: File, autoplay: boolean, compress: boole
       let source: UploadAudio = pcm;
       let sourceOffset = offset;
       if (compress) {
-        const input = new Int16Array(pcm, offset);
-        let job = offset === 0 ? encoded.get(key) : undefined;
-        if (!job) {
-          job = streamOpus(input, channels, offset === 0 ? encoding.signal : signal);
-          if (offset === 0) encoded.set(key, job);
-        }
-        const opus = await job;
+        const opus = await streamOpus(pcm, channels, signal, offset);
         signal.throwIfAborted();
         source = opus;
         sourceOffset = 0;
@@ -191,7 +201,7 @@ export function createTrackStream(file: File, autoplay: boolean, compress: boole
         if (links.has(id)) unit.stage = "offline";
         else participants.delete(id);
       }
-      const position = requested ? progress?.played ?? 0 : 0;
+      const position = requested ? progress?.played ?? startAt : startAt;
       for (const [id, link] of links) {
         const previous = participants.get(id);
         if (!link || (previous?.link === link && previous.stage !== "offline")) continue;
@@ -203,6 +213,15 @@ export function createTrackStream(file: File, autoplay: boolean, compress: boole
         void feed(unit, previous);
       }
       refresh();
+    },
+    seek(seconds: number) {
+      startAt = Math.max(0, Math.min(duration, seconds));
+      const links = new Map([...participants].map(([id, unit]) =>
+        [id, unit.stage === "offline" ? undefined : unit.link] as const));
+      participants.forEach(cancel);
+      participants.clear();
+      progress = { played: startAt, received: startAt, total: duration, underrun: false };
+      this.sync(links);
     },
     start() {
       requested = true;
@@ -234,7 +253,7 @@ export function createTrackStream(file: File, autoplay: boolean, compress: boole
     },
     close() {
       closed = true;
-      encoding.abort();
+      audio.close();
       participants.forEach(cancel);
     },
   };

@@ -1,3 +1,4 @@
+import { ALL_FORMATS, AudioBufferSink, BlobSource, Input } from "mediabunny";
 import { messages } from "./i18n";
 import { LocalizedError } from "./ui-error";
 
@@ -6,6 +7,15 @@ export type AudioChannels = 1 | 2;
 export type AudioFormat = { readonly sampleRate: number; readonly channels: AudioChannels };
 export type ExpectedAudioFormat = { readonly sampleRate: number; readonly channels?: AudioChannels };
 const WAVEFORM_WINDOW_COUNT = 512;
+export const MAX_PRELOAD_SECONDS = 60;
+
+export type PCMSource = {
+  readonly compressed: false;
+  readonly byteLength: number;
+  readonly waveform: Uint8Array;
+  read(offset: number, size: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+  close(): void;
+};
 
 export class AudioFileError extends LocalizedError {
   constructor(readonly reason: "empty" | "too-long" | "channels", message: string) {
@@ -47,39 +57,134 @@ export function encodePCM16(channels: readonly Float32Array[], outputChannels: A
   return output;
 }
 
-export function waveformLevels(samples: ArrayBuffer): Uint8Array {
-  const sampleCount = Math.floor(samples.byteLength / 2);
-  const pcm = new DataView(samples);
-  const windowCount = Math.min(WAVEFORM_WINDOW_COUNT, sampleCount);
-  const meanSquares = new Float64Array(windowCount);
-  let maxMeanSquare = 0;
-  for (let bar = 0; bar < windowCount; ++bar) {
-    const start = Math.floor(bar * sampleCount / windowCount);
-    const end = Math.floor((bar + 1) * sampleCount / windowCount);
-    let sumSquares = 0;
-    for (let sample = start; sample < end; ++sample) {
-      const value = pcm.getInt16(sample * 2, true);
-      sumSquares += value * value;
+export async function openPCMFile(file: File, format: AudioFormat, signal?: AbortSignal): Promise<PCMSource> {
+  const input = new Input({ source: new BlobSource(file, { maxCacheSize: 1024 * 1024, useStreamReader: false }), formats: ALL_FORMATS });
+  const chunks = new Map<number, Promise<ArrayBuffer>>();
+  const close = (): void => {
+    signal?.removeEventListener("abort", close);
+    chunks.clear();
+    input.dispose();
+  };
+  signal?.addEventListener("abort", close, { once: true });
+  try {
+    signal?.throwIfAborted();
+    const track = await input.getPrimaryAudioTrack();
+    if (!track || !await track.canDecode()) throw new LocalizedError(messages.errors.audioDecodeFailed);
+    const duration = await track.computeDuration();
+    const frames = Math.round(duration * format.sampleRate);
+    const byteLength = frames * format.channels * 2;
+    if (!frames) throw new AudioFileError("empty", messages.errors.audioEmpty);
+    if (byteLength > 0x7fffffff) throw new AudioFileError("too-long", messages.errors.audioTooLong);
+    const sourceChannels = await track.getNumberOfChannels();
+    const sourceRate = await track.getSampleRate();
+    let divisor = sourceRate;
+    let remainder = format.sampleRate;
+    while (remainder) [divisor, remainder] = [remainder, divisor % remainder];
+    const overlap = Math.ceil(0.02 * divisor) / divisor;
+    const bytesPerSecond = format.sampleRate * format.channels * 2;
+    const waveform = new Uint8Array(Math.min(WAVEFORM_WINDOW_COUNT, byteLength / 2));
+    const squares = new Float64Array(waveform.length);
+    const counts = new Uint32Array(waveform.length);
+    const measured = new Set<number>();
+
+    async function readChannels(start: number, end: number): Promise<Float32Array[]> {
+      const length = Math.round((end - start) * sourceRate);
+      const channels = Array.from({ length: sourceChannels }, () => new Float32Array(length));
+      const sink = new AudioBufferSink(track!);
+      for await (const { buffer, timestamp } of sink.buffers(start, end)) {
+        signal?.throwIfAborted();
+        const position = Math.round((timestamp - start) * sourceRate);
+        const from = Math.max(0, -position);
+        const count = Math.min(buffer.length - from, length - Math.max(0, position));
+        if (count > 0) channels.forEach((channel, i) => {
+          channel.set(buffer.getChannelData(i).subarray(from, from + count), Math.max(0, position));
+        });
+      }
+      return channels;
     }
-    const meanSquare = sumSquares / (end - start);
-    meanSquares[bar] = meanSquare;
-    maxMeanSquare = Math.max(maxMeanSquare, meanSquare);
+
+    async function decodeChunk(index: number): Promise<ArrayBuffer> {
+      signal?.throwIfAborted();
+      const start = index;
+      const end = Math.min(duration, index + 1);
+      const chunkFrames = Math.min(format.sampleRate, frames - index * format.sampleRate);
+      let channels: Float32Array[];
+      if (sourceRate === format.sampleRate) {
+        channels = await readChannels(start, end);
+      } else {
+        const renderStart = Math.max(0, start - overlap);
+        const renderEnd = Math.min(duration, end + overlap);
+        const context = new OfflineAudioContext(sourceChannels, Math.ceil((renderEnd - renderStart) * format.sampleRate), format.sampleRate);
+        const data = await readChannels(renderStart, renderEnd);
+        const buffer = context.createBuffer(sourceChannels, data[0]!.length, sourceRate);
+        data.forEach((channel, i) => buffer.copyToChannel(channel, i));
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        source.start();
+        const rendered = await context.startRendering();
+        const from = Math.round((start - renderStart) * format.sampleRate);
+        channels = Array.from({ length: sourceChannels }, (_, i) => rendered.getChannelData(i).subarray(from, from + chunkFrames));
+      }
+      signal?.throwIfAborted();
+      const pcm = encodePCM16(channels, format.channels);
+      if (!measured.has(index)) {
+        measured.add(index);
+        const samples = new Int16Array(pcm);
+        const base = index * bytesPerSecond / 2;
+        for (let i = 0; i < samples.length; ++i) {
+          const bar = Math.min(waveform.length - 1, Math.floor((base + i) * waveform.length / (byteLength / 2)));
+          squares[bar]! += samples[i]! ** 2;
+          counts[bar]!++;
+        }
+        const levels = squares.map((value, i) => counts[i] ? value / counts[i]! : 0);
+        const maximum = Math.max(...levels);
+        levels.forEach((value, i) => { waveform[i] = maximum ? Math.round(Math.sqrt(value / maximum) * 255) : 0; });
+      }
+      return pcm;
+    }
+
+    return {
+      compressed: false, byteLength, waveform, close,
+      async read(offset, size, pending) {
+        pending.throwIfAborted();
+        signal?.throwIfAborted();
+        const output = new Uint8Array(size);
+        for (let copied = 0; copied < size;) {
+          const position = offset + copied;
+          const index = Math.floor(position / bytesPerSecond);
+          let chunk = chunks.get(index);
+          if (!chunk) {
+            if (chunks.size === MAX_PRELOAD_SECONDS) chunks.delete(chunks.keys().next().value!);
+            chunk = decodeChunk(index);
+            chunks.set(index, chunk);
+          }
+          const data = new Uint8Array(await chunk);
+          pending.throwIfAborted();
+          const from = position % bytesPerSecond;
+          const count = Math.min(size - copied, data.length - from);
+          output.set(data.subarray(from, from + count), copied);
+          copied += count;
+        }
+        return output;
+      },
+    };
+  } catch (error) {
+    close();
+    signal?.throwIfAborted();
+    if (error instanceof LocalizedError) throw error;
+    throw new LocalizedError(messages.errors.audioDecodeFailed, { cause: error });
   }
-  if (maxMeanSquare === 0) return new Uint8Array(windowCount);
-  return Uint8Array.from(meanSquares, value => Math.round(Math.sqrt(value / maxMeanSquare) * 255));
 }
 
 export async function decodeFile(file: File, format: AudioFormat, maxBytes = Infinity): Promise<ArrayBuffer> {
-  const context = new OfflineAudioContext(format.channels, 1, format.sampleRate);
-  let audio: AudioBuffer;
+  const source = await openPCMFile(file, format);
   try {
-    audio = await context.decodeAudioData(await file.arrayBuffer());
-  } catch (error) {
-    throw new LocalizedError(messages.errors.audioDecodeFailed, { cause: error });
+    const size = Math.min(source.byteLength, maxBytes);
+    return (await source.read(0, size - size % (format.channels * 2), new AbortController().signal)).buffer;
+  } finally {
+    source.close();
   }
-  const frames = Math.floor(maxBytes / (2 * format.channels));
-  const channels = Array.from({ length: audio.numberOfChannels }, (_, index) => audio.getChannelData(index).subarray(0, frames));
-  return encodePCM16(channels, format.channels);
 }
 
 export async function readAudioDuration(file: File): Promise<number | undefined> {

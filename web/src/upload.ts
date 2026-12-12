@@ -1,11 +1,14 @@
 import { audioStatusBytes, ProtocolError } from "./api";
 import type { AudioConnection, AudioStatus } from "./api";
 import { messages } from "./i18n";
+import { opusHeaderBytes, opusPacketBytes } from "./offline-opus";
+import { MAX_PRELOAD_SECONDS } from "./pcm";
 import { usbPayloadBytes } from "./usb";
 
 const blePayloadBytes = 486;
 
 export type UploadAudio = ArrayBuffer | {
+  readonly compressed: boolean;
   readonly byteLength: number;
   read(offset: number, size: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
 };
@@ -18,6 +21,12 @@ export type PreparedAudio = {
   readonly sourceOffset: number;
 };
 
+function aheadBytes(device: AudioConnection, audio: UploadAudio): number {
+  return !(audio instanceof ArrayBuffer) && audio.compressed
+    ? MAX_PRELOAD_SECONDS * 50 * opusPacketBytes(device.channels)
+    : MAX_PRELOAD_SECONDS * device.sampleRate * device.channels * 2;
+}
+
 async function transferUntil(device: AudioConnection, data: UploadAudio, prepared: PreparedAudio, limit: number,
   signal: AbortSignal, update: (status: AudioStatus) => void, keepLoading = () => true): Promise<number> {
   let offset = prepared.offset;
@@ -27,6 +36,8 @@ async function transferUntil(device: AudioConnection, data: UploadAudio, prepare
   const bluetooth = status.mtu !== 0;
   const waitForAck = status.mtu >= audioStatusBytes + 3 ? device.waitForAudioAck : undefined;
   const window = prepared.payload * (waitForAck ? 40 : 24);
+  const ahead = aheadBytes(device, data);
+  const header = !(data instanceof ArrayBuffer) && data.compressed ? opusHeaderBytes : 0;
   let ackDeadline = performance.now() + 5000;
   while (true) {
     signal.throwIfAborted();
@@ -40,7 +51,8 @@ async function transferUntil(device: AudioConnection, data: UploadAudio, prepare
     const sending = offset < limit && keepLoading();
     if (!sending && acknowledged === offset) return offset;
     const end = sending && (bluetooth || acknowledged === offset)
-      ? Math.min(limit, acknowledged + status.capacity - status.buffered, acknowledged + window)
+      ? Math.min(limit, status.played + ahead + (status.played === 0 ? header : 0),
+        acknowledged + status.capacity - status.buffered, acknowledged + window)
       : offset;
     if (acknowledged === offset) {
       if (end <= offset) await new Promise<void>(resolve => setTimeout(resolve, 50));
@@ -57,7 +69,7 @@ async function transferUntil(device: AudioConnection, data: UploadAudio, prepare
       header.setUint32(4, offset, true);
       const chunk = audio instanceof Uint8Array
         ? audio.subarray(offset, offset + size)
-        : await audio.read(offset, size, signal);
+        : await audio.read(offset + prepared.sourceOffset, size, signal);
       signal.throwIfAborted();
       packet.set(chunk, 8);
       await device.sendPacket(packet);
@@ -90,12 +102,14 @@ export async function prepare(device: AudioConnection, pcm: UploadAudio, prefill
   }
   signal.throwIfAborted();
   const total = pcm.byteLength - sourceOffset;
-  status = await device.control(pcm instanceof ArrayBuffer ? "begin" : "beginOpus", total);
+  const compressed = !(pcm instanceof ArrayBuffer) && pcm.compressed;
+  status = await device.control(compressed ? "beginOpus" : "begin", total);
+  const preloadBytes = aheadBytes(device, pcm) + (compressed ? opusHeaderBytes : 0);
   const prepared = {
     session: status.session,
     offset: 0,
     payload: status.mtu === 0 ? usbPayloadBytes : Math.min(blePayloadBytes, (status.mtu - 11) & ~1),
-    preloadLimit: Math.min(total, status.capacity),
+    preloadLimit: Math.min(total, status.capacity, preloadBytes),
     sourceOffset,
   };
   signal.throwIfAborted();
