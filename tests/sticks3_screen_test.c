@@ -13,6 +13,15 @@ static uint16_t pixel(unsigned x, unsigned y)
     return pixels[y * STICKS3_WIDTH + x];
 }
 
+static unsigned menu_value_pixels(unsigned row, uint16_t color)
+{
+    unsigned count = 0;
+    for (unsigned y = 19 * row + 1; y <= 19 * row + 16; y++) {
+        for (unsigned x = STICKS3_WIDTH - 48; x < STICKS3_WIDTH; x++) count += pixel(x, y) == color;
+    }
+    return count;
+}
+
 static void assert_footer(const uint8_t *font, const char *text)
 {
     static uint16_t expected_pixels[STICKS3_WIDTH * STICKS3_HEIGHT];
@@ -164,32 +173,71 @@ int main(void)
     for (unsigned y = 0; y < 16; y++) assert(!memcmp(duration[y], pixels + (23 + y) * 240 + 208, sizeof(duration[y])));
     assert(memcmp(origin, pixels + 23 * STICKS3_WIDTH, sizeof(origin)));
     assert(pixel(60, 84) == pixel(59, 84));
-    const sticks3_menu_t storage = {
+    sticks3_menu_t storage = {
         .page = STICKS3_MENU_STORAGE, .storage = {.capacity = 4 * 1024 * 1024, .used = 1024 * 1024},
     };
     sticks3_screen_overlay(pixels, font, &view, &storage, 8000);
-    assert(pixel(14, 111) == pixel(66, 111));
-    assert(pixel(67, 111) == pixel(225, 111));
-    assert(pixel(66, 111) != pixel(67, 111));
+    const uint16_t used_color = pixel(68, 60);
+    const uint16_t free_color = pixel(38, 60);
+    const uint16_t storage_background = pixel(8, 30);
+    assert(used_color != free_color && storage_background != used_color && storage_background != free_color);
+    assert(pixel(38, 90) == free_color && pixel(68, 90) == free_color);
+    assert(pixel(105, 55) == used_color && pixel(105, 77) == free_color);
+    storage.storage.used = 3 * 1024 * 1024;
+    sticks3_screen_overlay(pixels, font, &view, &storage, 8000);
+    assert(pixel(38, 60) == free_color && pixel(38, 90) == used_color && pixel(68, 90) == used_color);
+    storage.storage.used = 0;
+    sticks3_screen_overlay(pixels, font, &view, &storage, 8000);
+    assert(pixel(53, 75) == free_color && pixel(68, 60) == free_color);
+    storage.storage.used = storage.storage.capacity;
+    sticks3_screen_overlay(pixels, font, &view, &storage, 8000);
+    assert(pixel(53, 75) == used_color && pixel(38, 60) == used_color);
 
     sticks3_menu_t about = {
-        .page = STICKS3_MENU_ROOT, .selected = STICKS3_ROOT_ABOUT,
+        .page = STICKS3_MENU_ROOT, .selected = STICKS3_ROOT_VOLUME,
         .about = {.firmware_version = "0.3.1", .serial = "14C19FD5528C", .flash_mib = 8, .psram_mib = 8},
     };
-    const sticks3_audio_view_t first_root_label = {.offline_mode = true, .offline = {.name = "扬声器"}};
+    const sticks3_audio_view_t first_root_label = {.offline_mode = true, .offline = {.name = "扬声器同步输出"}};
     sticks3_screen_draw(&screen, pixels, font, &first_root_label, 0);
     memcpy(origin, pixels, sizeof(origin));
     sticks3_screen_overlay(pixels, font, &view, &about, 0);
-    const uint16_t menu_background = pixel(100, 0);
+    const uint16_t menu_background = pixel(150, 0);
     for (unsigned y = 1; y <= 16; y++) {
-        for (unsigned x = 0; x < 48; x++) {
-            assert((pixel(x, y) != menu_background) == (origin[y * STICKS3_WIDTH + x] != 0));
+        for (unsigned x = 0; x < 112; x++) {
+            assert((pixel(x + 22, y) != menu_background) == (origin[y * STICKS3_WIDTH + x] != 0));
         }
     }
-    const uint16_t selected_background = pixel(100, 114);
-    assert(selected_background != menu_background && pixel(0, 114) == selected_background);
+    for (unsigned i = 0; i < STICKS3_ROOT_COUNT; i++) {
+        about.selected = i;
+        sticks3_screen_overlay(pixels, font, &view, &about, 0);
+        const unsigned row = i < 7 ? i : 6;
+        unsigned icon_ink = 0;
+        for (unsigned y = 19 * row + 3; y < 19 * row + 15; y++) {
+            for (unsigned x = 4; x < 16; x++) icon_ink += pixel(x, y) == 0xffff;
+        }
+        assert(icon_ink > 10);
+    }
+    about.selected = STICKS3_ROOT_VOLUME;
+    sticks3_screen_overlay(pixels, font, &view, &about, 0);
+    assert(pixel(150, 18) == menu_background && pixel(150, 19) != menu_background);
+    assert(menu_value_pixels(STICKS3_ROOT_SPEAKER, 0xf986) > 0);
+    assert(menu_value_pixels(STICKS3_ROOT_SHAKE, 0xf986) > 0);
+    assert(menu_value_pixels(STICKS3_ROOT_SHUTDOWN, 0xf986) > 0);
+    about.speaker = true;
+    about.shake_enabled = true;
+    about.screen_timeout = STICKS3_SCREEN_NEVER;
+    sticks3_screen_overlay(pixels, font, &view, &about, 0);
+    assert(menu_value_pixels(STICKS3_ROOT_SPEAKER, 0x5eeb) > 0);
+    assert(menu_value_pixels(STICKS3_ROOT_SHAKE, 0x5eeb) > 0);
+    assert(menu_value_pixels(STICKS3_ROOT_SCREEN_TIMEOUT, 0xf986) > 0);
+
+    about.selected = STICKS3_ROOT_ABOUT;
+    sticks3_screen_overlay(pixels, font, &view, &about, 0);
+    const unsigned about_y = 6 * 19;
+    const uint16_t selected_background = pixel(100, about_y);
+    assert(selected_background != menu_background && pixel(0, about_y) == selected_background);
     unsigned about_ink = 0;
-    for (unsigned y = 115; y < 131; y++) {
+    for (unsigned y = about_y + 1; y <= about_y + 16; y++) {
         for (unsigned x = 0; x < 32; x++) about_ink += pixel(x, y) != selected_background;
     }
     assert(about_ink > 40);
@@ -203,6 +251,42 @@ int main(void)
         }
         assert(label_ink > 0 && value_ink > 0);
     }
+
+    const sticks3_menu_t timeout = {
+        .page = STICKS3_MENU_ROOT, .selected = STICKS3_ROOT_SCREEN_TIMEOUT,
+        .screen_timeout = STICKS3_SCREEN_5_MINUTES,
+        .battery_percent = 72,
+    };
+    const sticks3_audio_view_t timeout_value = {.offline_mode = true, .offline = {.name = "5分钟"}};
+    sticks3_screen_draw(&screen, pixels, font, &timeout_value, 0);
+    memcpy(origin, pixels, sizeof(origin));
+    sticks3_screen_overlay(pixels, font, &view, &timeout, 0);
+    const unsigned timeout_y = STICKS3_ROOT_SCREEN_TIMEOUT * 19;
+    assert(pixel(100, timeout_y) == selected_background);
+    for (unsigned y = 0; y < 16; y++) {
+        for (unsigned x = 0; x < 40; x++) {
+            assert((pixel(STICKS3_WIDTH - 40 + x, timeout_y + y + 1) != selected_background) ==
+                   (origin[(y + 1) * STICKS3_WIDTH + x] != 0));
+        }
+    }
+    const sticks3_audio_view_t battery_value = {.offline_mode = true, .offline = {.name = "72%"}};
+    sticks3_screen_draw(&screen, pixels, font, &battery_value, 0);
+    memcpy(origin, pixels, sizeof(origin));
+    sticks3_screen_overlay(pixels, font, &view, &timeout, 0);
+    for (unsigned y = 1; y <= 16; y++) {
+        for (unsigned x = 0; x < 24; x++) {
+            assert((pixel(STICKS3_WIDTH - 24 + x, STICKS3_ROOT_BATTERY * 19 + y) != menu_background) ==
+                   (origin[y * STICKS3_WIDTH + x] != 0));
+        }
+    }
+    sticks3_menu_t shake_toast = timeout;
+    shake_toast.toast = "扬声器已开启";
+    sticks3_screen_overlay(pixels, font, &view, &shake_toast, 0);
+    unsigned toast_pixels = 0;
+    for (unsigned y = 97; y <= 112; y++) {
+        for (unsigned x = 72; x < 168; x++) toast_pixels += pixel(x, y) == 0xffff;
+    }
+    assert(toast_pixels > 50 && pixel(66, 116) == selected_background);
     free(font);
-    puts("sticks3_screen: waveform, pause, playback times, title scroll, storage, and About passed");
+    puts("sticks3_screen: playback, menu icons and colors, battery, storage pie, toast and About passed");
 }

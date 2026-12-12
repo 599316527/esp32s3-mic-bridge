@@ -11,6 +11,8 @@ static audio_indicator_status_t status;
 static unsigned stream_requests;
 static unsigned offline_toggles;
 static offline_status_t storage;
+static bool speaker_enabled;
+static unsigned speaker_volume;
 
 audio_indicator_status_t audio_stream_indicator_status(void) { return status; }
 void audio_protocol_request_stream(audio_source_t source) { assert(source == AUDIO_SOURCE_USB); stream_requests++; }
@@ -28,8 +30,12 @@ bool offline_audio_track_info(uint32_t index, char name[OFFLINE_NAME_BYTES + 1],
     (void)duration_ms;
     return false;
 }
-bool sticks3_speaker_enabled(void) { return false; }
-void sticks3_speaker_set(bool enable, unsigned volume) { (void)enable; (void)volume; }
+bool sticks3_speaker_enabled(void) { return speaker_enabled; }
+void sticks3_speaker_set(bool enable, unsigned volume)
+{
+    speaker_enabled = enable;
+    speaker_volume = volume;
+}
 
 int main(void)
 {
@@ -81,27 +87,58 @@ int main(void)
     audio.offline_mode = false;
     status.connected = true;
     storage = (offline_status_t){.capacity = 4 * OFFLINE_SECTOR, .used = OFFLINE_SECTOR};
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 4000);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 4050);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 4100);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 4000);
+    for (unsigned i = 0; i < STICKS3_ROOT_STORAGE - 1; i++)
+        sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 4050 + 15 * i);
     sticks3_menu_update(&menu, &audio, STICKS3_PRIMARY, 4200);
     assert(menu.page == STICKS3_MENU_STORAGE && menu.storage.capacity == storage.capacity);
     assert(menu.storage.used == OFFLINE_SECTOR && stream_requests == 4);
     storage.used *= 2;
     sticks3_menu_update(&menu, &audio, 0, 4250);
     assert(menu.storage.used == 2 * OFFLINE_SECTOR);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 4300);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 4300);
     assert(menu.page == STICKS3_MENU_ROOT && menu.selected == STICKS3_ROOT_STORAGE - 1);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 4350);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 4350);
 
     audio.offline_mode = true;
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 4400);
-    for (unsigned i = 0; i < STICKS3_ROOT_STORAGE; i++)
-        sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 4450 + 50 * i);
-    sticks3_menu_update(&menu, &audio, STICKS3_PRIMARY, 4600);
-    assert(menu.page == STICKS3_MENU_STORAGE && offline_toggles == 1);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 4700);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 4800);
+    assert(STICKS3_ROOT_SCREEN_TIMEOUT == STICKS3_ROOT_TRACKS + 1);
+    sticks3_menu_t timeout = {.page = STICKS3_MENU_ROOT, .selected = STICKS3_ROOT_SCREEN_TIMEOUT};
+    assert(timeout.screen_timeout == STICKS3_SCREEN_1_MINUTE);
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 4400);
+    assert(timeout.screen_timeout == STICKS3_SCREEN_2_MINUTES);
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 4500);
+    assert(timeout.screen_timeout == STICKS3_SCREEN_5_MINUTES);
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 4600);
+    assert(timeout.screen_timeout == STICKS3_SCREEN_NEVER);
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 4700);
+    assert(timeout.screen_timeout == STICKS3_SCREEN_1_MINUTE);
+    timeout.selected--;
+    audio.offline_mode = false;
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 4800);
+    assert(timeout.screen_timeout == STICKS3_SCREEN_2_MINUTES);
+    assert(timeout.page == STICKS3_MENU_ROOT && offline_toggles == 1);
+
+    audio.offline_mode = true;
+    timeout.selected = STICKS3_ROOT_SHUTDOWN;
+    assert(timeout.shutdown_timeout == STICKS3_SHUTDOWN_NEVER);
+    for (unsigned setting = STICKS3_SHUTDOWN_1_HOUR; setting < STICKS3_SHUTDOWN_TIMEOUT_COUNT; setting++) {
+        sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 4900 + 100 * setting);
+        assert(timeout.shutdown_timeout == setting);
+    }
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 5300);
+    assert(timeout.shutdown_timeout == STICKS3_SHUTDOWN_NEVER);
+    timeout.selected = STICKS3_ROOT_SPEAKER;
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 5400);
+    assert(timeout.page == STICKS3_MENU_ROOT && timeout.speaker && speaker_volume == 0);
+    sticks3_menu_update(&timeout, &audio, STICKS3_SIDE_SINGLE, 5500);
+    assert(timeout.selected == STICKS3_ROOT_VOLUME);
+    sticks3_menu_update(&timeout, &audio, STICKS3_PRIMARY, 5600);
+    assert(timeout.page == STICKS3_MENU_ROOT && timeout.speaker && speaker_volume == 1);
+
+    assert(STICKS3_ROOT_STORAGE + 1 == STICKS3_ROOT_HELP);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 4400);
+    for (unsigned i = 0; i < STICKS3_ROOT_WAVEFORM; i++)
+        sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 4450 + 25 * i);
     assert(menu.page == STICKS3_MENU_ROOT && menu.selected == STICKS3_ROOT_WAVEFORM);
     sticks3_menu_update(&menu, &audio, STICKS3_PRIMARY, 4900);
     assert(menu.waveform_speed == STICKS3_WAVE_FAST);
@@ -111,23 +148,43 @@ int main(void)
     assert(menu.waveform_speed == STICKS3_WAVE_MEDIUM);
 
     sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 5200);
+    sticks3_menu_update(&menu, &audio, STICKS3_PRIMARY, 5210);
+    assert(menu.page == STICKS3_MENU_STORAGE);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 5220);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 5250);
+    assert(menu.selected == STICKS3_ROOT_HELP);
     sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 5300);
     assert(menu.selected == STICKS3_ROOT_ABOUT);
     sticks3_menu_update(&menu, &audio, STICKS3_PRIMARY, 5400);
     assert(menu.page == STICKS3_MENU_ABOUT);
     sticks3_menu_update(&menu, &audio, STICKS3_PRIMARY, 5500);
     assert(menu.page == STICKS3_MENU_ABOUT);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 5600);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 5600);
     assert(menu.page == STICKS3_MENU_ROOT && menu.selected == STICKS3_ROOT_ABOUT);
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 5700);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 5700);
 
     audio.offline_mode = false;
-    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_DOUBLE, 5800);
+    sticks3_menu_update(&menu, &audio, STICKS3_SIDE_LONG, 5800);
     for (unsigned i = 0; i < STICKS3_ROOT_ABOUT - 1; i++) {
-        sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 5900 + 50 * i);
+        sticks3_menu_update(&menu, &audio, STICKS3_SIDE_SINGLE, 5900 + 25 * i);
     }
     sticks3_menu_update(&menu, &audio, STICKS3_PRIMARY, 6200);
     assert(menu.page == STICKS3_MENU_ABOUT);
     assert(stream_requests == 4 && offline_toggles == 1);
-    puts("sticks3_menu: playback toasts, live storage, waveform speed, and About passed");
+
+    sticks3_menu_t gesture = {.page = STICKS3_MENU_ROOT, .selected = STICKS3_ROOT_SHAKE, .volume = 2};
+    assert(speaker_enabled);
+    sticks3_menu_update(&gesture, &audio, STICKS3_SHAKE, 6300);
+    assert(speaker_enabled && !gesture.toast);
+    sticks3_menu_update(&gesture, &audio, STICKS3_PRIMARY, 6400);
+    assert(gesture.shake_enabled && gesture.page == STICKS3_MENU_ROOT);
+    sticks3_menu_update(&gesture, &audio, STICKS3_SHAKE, 6500);
+    assert(!speaker_enabled && speaker_volume == 2 && !strcmp(gesture.toast, "扬声器已关闭"));
+    sticks3_menu_update(&gesture, &audio, 0, 7900);
+    assert(!gesture.toast);
+    gesture.page = STICKS3_MENU_CLOSED;
+    sticks3_menu_update(&gesture, &audio, STICKS3_SHAKE, 8000);
+    assert(speaker_enabled && !strcmp(gesture.toast, "扬声器已开启"));
+    assert(stream_requests == 4 && offline_toggles == 1);
+    puts("sticks3_menu: playback toasts, settings, speaker and shake controls, storage, waveform and About passed");
 }

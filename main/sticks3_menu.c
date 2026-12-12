@@ -2,7 +2,6 @@
 
 #include <stdio.h>
 #include "audio_protocol.h"
-#include "sticks3_controls.h"
 #include "sticks3_speaker.h"
 
 static void show_page(sticks3_menu_t *menu, sticks3_menu_page_t page, unsigned selected, uint32_t now)
@@ -72,8 +71,20 @@ static void primary_action(sticks3_menu_t *menu, const sticks3_audio_view_t *aud
         const unsigned item = !audio->offline_mode && menu->selected >= STICKS3_ROOT_TRACKS ?
             menu->selected + 1 : menu->selected;
         switch (item) {
-        case STICKS3_ROOT_SPEAKER: show_page(menu, STICKS3_MENU_SPEAKER, 0, now); break;
+        case STICKS3_ROOT_SPEAKER: sticks3_speaker_set(!menu->speaker, menu->volume); break;
+        case STICKS3_ROOT_VOLUME:
+            menu->volume = (menu->volume + 1) % 3;
+            sticks3_speaker_set(menu->speaker, menu->volume);
+            break;
+        case STICKS3_ROOT_SHAKE: menu->shake_enabled = !menu->shake_enabled; break;
         case STICKS3_ROOT_TRACKS: show_page(menu, STICKS3_MENU_TRACKS, 0, now); break;
+        case STICKS3_ROOT_SCREEN_TIMEOUT:
+            menu->screen_timeout = (menu->screen_timeout + 1) % STICKS3_SCREEN_TIMEOUT_COUNT;
+            break;
+        case STICKS3_ROOT_SHUTDOWN:
+            menu->shutdown_timeout = (menu->shutdown_timeout + 1) % STICKS3_SHUTDOWN_TIMEOUT_COUNT;
+            break;
+        case STICKS3_ROOT_BATTERY: break;
         case STICKS3_ROOT_ORIENTATION: menu->direction_locked = !menu->direction_locked; break;
         case STICKS3_ROOT_STORAGE: show_page(menu, STICKS3_MENU_STORAGE, 0, now); break;
         case STICKS3_ROOT_WAVEFORM: menu->waveform_speed = (menu->waveform_speed + 1) % STICKS3_WAVE_SPEED_COUNT; break;
@@ -82,13 +93,6 @@ static void primary_action(sticks3_menu_t *menu, const sticks3_audio_view_t *aud
         }
         break;
     }
-    case STICKS3_MENU_SPEAKER:
-        if (menu->selected == 0) sticks3_speaker_set(!menu->speaker, menu->volume);
-        else {
-            menu->volume = (menu->volume + 1) % 3;
-            sticks3_speaker_set(menu->speaker, menu->volume);
-        }
-        break;
     case STICKS3_MENU_TRACKS:
         if (audio_stream_sticks3_select_track(menu->selected)) show_page(menu, STICKS3_MENU_CLOSED, 0, now);
         break;
@@ -127,7 +131,7 @@ void sticks3_menu_update(sticks3_menu_t *menu, const sticks3_audio_view_t *audio
     if (menu->page == STICKS3_MENU_TRACKS && !audio->offline_mode) show_page(menu, STICKS3_MENU_ROOT, 0, now);
     if (menu->page == STICKS3_MENU_TRACKS && menu->selected >= audio->offline.count) menu->selected = 0;
     if (menu->page == STICKS3_MENU_ROOT && menu->selected >= root_rows) menu->selected = root_rows - 1;
-    if (events & STICKS3_SIDE_DOUBLE) {
+    if (events & STICKS3_SIDE_LONG) {
         if (menu->page == STICKS3_MENU_CLOSED) show_page(menu, STICKS3_MENU_ROOT, 0, now);
         else if (menu->page == STICKS3_MENU_ROOT) show_page(menu, STICKS3_MENU_CLOSED, 0, now);
         else show_page(menu, STICKS3_MENU_ROOT, menu->root_selected < root_rows ? menu->root_selected : 0, now);
@@ -138,7 +142,6 @@ void sticks3_menu_update(sticks3_menu_t *menu, const sticks3_audio_view_t *audio
         else {
             unsigned count = 0;
             if (menu->page == STICKS3_MENU_ROOT) count = root_rows;
-            if (menu->page == STICKS3_MENU_SPEAKER) count = 2;
             if (menu->page == STICKS3_MENU_TRACKS) count = audio->offline.count;
             if (count) {
                 menu->selected = (menu->selected + 1) % count;
@@ -148,6 +151,12 @@ void sticks3_menu_update(sticks3_menu_t *menu, const sticks3_audio_view_t *audio
     }
     if (events & STICKS3_PRIMARY) primary_action(menu, audio, now);
     update_stream_toast(menu, now);
+    if ((events & STICKS3_SHAKE) && menu->shake_enabled) {
+        sticks3_speaker_set(!sticks3_speaker_enabled(), menu->volume);
+        menu->toast = sticks3_speaker_enabled() ? "扬声器已开启" : "扬声器已关闭";
+        menu->toast_at = now;
+        menu->stream_toast.target = STREAM_IDLE;
+    }
     if (menu->page == STICKS3_MENU_TRACKS) load_visible_tracks(menu, audio->offline.count);
     if (menu->page == STICKS3_MENU_STORAGE) {
         audio_stream_lock();

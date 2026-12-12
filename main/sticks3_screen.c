@@ -1,6 +1,7 @@
 #include "sticks3_screen.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -10,7 +11,8 @@ enum { FONT_HEIGHT = 16, SPACE_WIDTH = 8, HEADER_HEIGHT = 18, TITLE_HOLD_MS = 30
        FOOTER_TEXT_BOTTOM_MARGIN = 1,
        FOOTER_TEXT_Y = STICKS3_HEIGHT - FONT_HEIGHT + FOOTER_GLYPH_BOTTOM_PADDING - FOOTER_TEXT_BOTTOM_MARGIN };
 enum { TEXT = 0xffff, SECONDARY = 0xb5b6, WAVE = 0x3ef7, PROGRESS = 0x563f,
-       PROGRESS_TRACK = 0x2986, SELECTION = 0xff40, PANEL = 0x0841, MENU_HIGHLIGHT = 0x2124 };
+       PROGRESS_TRACK = 0x2986, SELECTION = 0xff40, PANEL = 0x0841, MENU_HIGHLIGHT = 0x2124,
+       MENU_ON = 0x5eeb, MENU_OFF = 0xf986 };
 
 static uint16_t little16(const uint8_t *bytes)
 {
@@ -230,6 +232,39 @@ void sticks3_screen_draw(sticks3_screen_t *screen, uint16_t *pixels, const uint8
     }
 }
 
+static uint16_t menu_value_color(const char *value, uint16_t color)
+{
+    if (!strcmp(value, "开")) return MENU_ON;
+    if (!strcmp(value, "关") || !strcmp(value, "永不")) return MENU_OFF;
+    return color;
+}
+
+enum { MENU_ICON_SIZE = 12 };
+static const uint16_t menu_icons[STICKS3_ROOT_COUNT][MENU_ICON_SIZE] = {
+    [STICKS3_ROOT_SPEAKER] = {0x030, 0x070, 0x0f4, 0x7f2, 0x7f1, 0x7f1, 0x7f1, 0x7f2, 0x0f4, 0x070, 0x030},
+    [STICKS3_ROOT_VOLUME] = {0x110, 0x112, 0x392, 0x397, 0x117, 0x13a, 0x13a, 0x112, 0x112, 0x112},
+    [STICKS3_ROOT_SHAKE] = {0x000, 0x27a, 0x285, 0x4b5, 0x4a5, 0x8a4, 0x894, 0x485, 0x4b5, 0x285, 0x27a},
+    [STICKS3_ROOT_TRACKS] = {0x01e, 0x012, 0x792, 0x012, 0x792, 0x012, 0x7b6, 0x036},
+    [STICKS3_ROOT_SCREEN_TIMEOUT] = {0x000, 0x7fe, 0x402, 0x422, 0x442, 0x472, 0x402, 0x7fe, 0x060, 0x0f0},
+    [STICKS3_ROOT_SHUTDOWN] = {0x060, 0x060, 0x264, 0x462, 0x462, 0x801, 0x801, 0x801, 0x402, 0x402, 0x30c, 0x0f0},
+    [STICKS3_ROOT_BATTERY] = {0x000, 0x000, 0x7fc, 0x404, 0x4e6, 0x4e6, 0x4e6, 0x404, 0x7fc},
+    [STICKS3_ROOT_ORIENTATION] = {0x0f0, 0x108, 0x108, 0x108, 0x7fe, 0x402, 0x462, 0x462, 0x422, 0x402, 0x7fe},
+    [STICKS3_ROOT_WAVEFORM] = {0x000, 0x040, 0x044, 0x264, 0x264, 0x654, 0xd55, 0x15d, 0x1c8, 0x080},
+    [STICKS3_ROOT_STORAGE] = {0x1f8, 0x204, 0x402, 0x402, 0x7fe, 0x402, 0x40a, 0x50a, 0x402, 0x7fe},
+    [STICKS3_ROOT_HELP] = {0x0f0, 0x30c, 0x462, 0x492, 0x811, 0x821, 0x841, 0x801, 0x442, 0x402, 0x30c, 0x0f0},
+    [STICKS3_ROOT_ABOUT] = {0x0f0, 0x30c, 0x462, 0x402, 0x861, 0x821, 0x821, 0x821, 0x472, 0x402, 0x30c, 0x0f0},
+};
+
+static void draw_menu_icon(uint16_t *pixels, unsigned icon, unsigned x, unsigned y, uint16_t color)
+{
+    for (unsigned row = 0; row < MENU_ICON_SIZE; row++) {
+        const uint16_t dots = menu_icons[icon][row];
+        for (unsigned col = 0; col < MENU_ICON_SIZE; col++) {
+            if (dots & (1u << (MENU_ICON_SIZE - 1 - col))) pixels[(y + row) * STICKS3_WIDTH + x + col] = color;
+        }
+    }
+}
+
 static void menu_row(uint16_t *pixels, const uint8_t *font, unsigned y, bool selected,
                      const char *label, const char *value, uint32_t elapsed_ms)
 {
@@ -237,11 +272,29 @@ static void menu_row(uint16_t *pixels, const uint8_t *font, unsigned y, bool sel
     int right = STICKS3_WIDTH;
     if (value) {
         right -= text_width_or_draw(NULL, font, value, 0, 0, 1, 0);
-        text_width_or_draw(pixels, font, value, right, y, 1, color);
+        text_width_or_draw(pixels, font, value, right, y, 1, menu_value_color(value, color));
         right -= SPACE_WIDTH;
     }
     if (selected) text_width_or_draw(pixels, font, ">", 1, y, 1, SELECTION);
     draw_marquee(pixels, font, label, y, 14, right, color, elapsed_ms);
+}
+
+static void draw_storage_pie(uint16_t *pixels, uint32_t used, uint32_t capacity)
+{
+    enum { CENTER_X = 53, CENTER_Y = 75, RADIUS = 45, DIRECTION_SCALE = 1024 };
+    const float angle = (float)used / capacity * 6.2831853f;
+    const int end_x = (int)(sinf(angle) * DIRECTION_SCALE);
+    const int end_y = (int)(-cosf(angle) * DIRECTION_SCALE);
+    const bool over_half = used > capacity / 2;
+    for (int y = -RADIUS; y <= RADIUS; y++) {
+        for (int x = -RADIUS; x <= RADIUS; x++) {
+            if (x * x + y * y > RADIUS * RADIUS) continue;
+            const bool before_end = x * end_y - y * end_x >= 0;
+            const bool in_slice = over_half ? (x >= 0 || before_end) : (x >= 0 && before_end);
+            const bool filled = used == capacity || (used && in_slice);
+            pixels[(CENTER_Y + y) * STICKS3_WIDTH + CENTER_X + x] = filled ? PROGRESS : PROGRESS_TRACK;
+        }
+    }
 }
 
 static void draw_storage(uint16_t *pixels, const uint8_t *font, const offline_status_t *storage)
@@ -252,9 +305,11 @@ static void draw_storage(uint16_t *pixels, const uint8_t *font, const offline_st
         return;
     }
 
-    enum { MIB_BYTES = 1024 * 1024, BAR_LEFT = 14, BAR_WIDTH = STICKS3_WIDTH - 2 * BAR_LEFT };
+    enum { MIB_BYTES = 1024 * 1024, LEGEND_X = 118, VALUE_RIGHT = STICKS3_WIDTH - 3 };
+    draw_storage_pie(pixels, storage->used, storage->capacity);
     const uint32_t sizes[] = {storage->capacity, storage->used, storage->capacity - storage->used};
     const char *const labels[] = {"总容量", "已用", "剩余"};
+    const uint16_t colors[] = {SECONDARY, PROGRESS, PROGRESS_TRACK};
     char value[24];
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); i++) {
         if (sizes[i] < MIB_BYTES) {
@@ -263,31 +318,33 @@ static void draw_storage(uint16_t *pixels, const uint8_t *font, const offline_st
             const uint32_t hundredths = ((uint64_t)sizes[i] * 100 + MIB_BYTES / 2) / MIB_BYTES;
             snprintf(value, sizeof(value), "%" PRIu32 ".%02" PRIu32 " MiB", hundredths / 100, hundredths % 100);
         }
-        menu_row(pixels, font, 23 + 20 * i, false, labels[i], value, 0);
+        const int y = 29 + 22 * i;
+        if (i) fill_rect(pixels, LEGEND_X - 13, y + 4, 8, 8, colors[i]);
+        text_width_or_draw(pixels, font, labels[i], LEGEND_X, y, 1, SECONDARY);
+        const int width = text_width_or_draw(NULL, font, value, 0, 0, 1, 0);
+        text_width_or_draw(pixels, font, value, VALUE_RIGHT - width, y, 1, TEXT);
     }
     const uint32_t tenths = ((uint64_t)storage->used * 1000 + storage->capacity / 2) / storage->capacity;
     snprintf(value, sizeof(value), "%" PRIu32 ".%" PRIu32 "%%", tenths / 10, tenths % 10);
-    menu_row(pixels, font, 83, false, "占用率", value, 0);
+    text_width_or_draw(pixels, font, "占用率", LEGEND_X, 95, 1, SECONDARY);
+    const int width = text_width_or_draw(NULL, font, value, 0, 0, 1, 0);
+    text_width_or_draw(pixels, font, value, VALUE_RIGHT - width, 95, 1, TEXT);
+}
 
-    const unsigned filled = (uint64_t)storage->used * BAR_WIDTH / storage->capacity;
-    for (unsigned y = 111; y < 115; y++) {
-        for (unsigned x = 0; x < BAR_WIDTH; x++) {
-            pixels[y * STICKS3_WIDTH + BAR_LEFT + x] = x < filled ? PROGRESS : PROGRESS_TRACK;
-        }
-    }
+static void draw_toast(uint16_t *pixels, const uint8_t *font, const char *toast)
+{
+    enum { TOAST_HEIGHT = 24, TOAST_Y = FOOTER_Y - TOAST_HEIGHT };
+    const int width = text_width_or_draw(NULL, font, toast, 0, 0, 1, 0);
+    const int x = (STICKS3_WIDTH - width) / 2;
+    fill_rect(pixels, x - 6, TOAST_Y, width + 12, TOAST_HEIGHT, MENU_HIGHLIGHT);
+    text_width_or_draw(pixels, font, toast, x, TOAST_Y + 4, 1, TEXT);
 }
 
 void sticks3_screen_overlay(uint16_t *pixels, const uint8_t *font, const sticks3_audio_view_t *audio,
                            const sticks3_menu_t *menu, uint32_t now_ms)
 {
     if (menu->page == STICKS3_MENU_CLOSED) {
-        if (menu->toast) {
-            enum { TOAST_HEIGHT = 24, TOAST_Y = FOOTER_Y - TOAST_HEIGHT };
-            const int width = text_width_or_draw(NULL, font, menu->toast, 0, 0, 1, 0);
-            const int x = (STICKS3_WIDTH - width) / 2;
-            fill_rect(pixels, x - 6, TOAST_Y, width + 12, TOAST_HEIGHT, PANEL);
-            text_width_or_draw(pixels, font, menu->toast, x, TOAST_Y + 4, 1, TEXT);
-        }
+        if (menu->toast) draw_toast(pixels, font, menu->toast);
         return;
     }
     fill_rect(pixels, 0, 0, STICKS3_WIDTH, STICKS3_HEIGHT - 1, PANEL);
@@ -297,39 +354,55 @@ void sticks3_screen_overlay(uint16_t *pixels, const uint8_t *font, const sticks3
     const uint32_t elapsed = now_ms - menu->selected_at;
     switch (menu->page) {
     case STICKS3_MENU_ROOT: {
-        enum { ROW_HEIGHT = FONT_HEIGHT + 3 };
-        _Static_assert(STICKS3_ROOT_COUNT * ROW_HEIGHT < STICKS3_HEIGHT, "Root menu requires pagination");
+        enum { ROW_HEIGHT = FONT_HEIGHT + 3, VISIBLE_ROWS = STICKS3_HEIGHT / ROW_HEIGHT };
+        const unsigned rows = STICKS3_ROOT_COUNT - !audio->offline_mode;
+        const unsigned first = menu->selected < VISIBLE_ROWS ? 0 : menu->selected - VISIBLE_ROWS + 1;
         const char *const labels[STICKS3_ROOT_COUNT] = {
-            [STICKS3_ROOT_SPEAKER] = "扬声器", [STICKS3_ROOT_TRACKS] = "音频列表",
+            [STICKS3_ROOT_SPEAKER] = "扬声器同步输出", [STICKS3_ROOT_VOLUME] = "扬声器音量",
+            [STICKS3_ROOT_SHAKE] = "摇一摇开关扬声器",
+            [STICKS3_ROOT_TRACKS] = "音频列表",
+            [STICKS3_ROOT_SCREEN_TIMEOUT] = "自动熄屏", [STICKS3_ROOT_SHUTDOWN] = "自动关机",
+            [STICKS3_ROOT_BATTERY] = "电量",
             [STICKS3_ROOT_ORIENTATION] = "方向锁定", [STICKS3_ROOT_STORAGE] = "存储空间",
             [STICKS3_ROOT_WAVEFORM] = "波形滚动速度",
             [STICKS3_ROOT_HELP] = "帮助", [STICKS3_ROOT_ABOUT] = "关于",
         };
+        const char *const volumes[] = {"低", "中", "高"};
         const char *const speeds[] = {"慢", "中等", "快"};
-        for (unsigned i = 0, row = 0; i < STICKS3_ROOT_COUNT; i++) {
-            if (i == STICKS3_ROOT_TRACKS && !audio->offline_mode) continue;
+        const char *const timeouts[STICKS3_SCREEN_TIMEOUT_COUNT] = {
+            [STICKS3_SCREEN_1_MINUTE] = "1分钟", [STICKS3_SCREEN_2_MINUTES] = "2分钟",
+            [STICKS3_SCREEN_5_MINUTES] = "5分钟", [STICKS3_SCREEN_NEVER] = "永不",
+        };
+        const char *const shutdown_timeouts[STICKS3_SHUTDOWN_TIMEOUT_COUNT] = {
+            [STICKS3_SHUTDOWN_NEVER] = "永不", [STICKS3_SHUTDOWN_1_HOUR] = "1小时",
+            [STICKS3_SHUTDOWN_2_HOURS] = "2小时", [STICKS3_SHUTDOWN_5_HOURS] = "5小时",
+        };
+        char battery[16];
+        if (menu->battery_percent < 0) strcpy(battery, "--");
+        else snprintf(battery, sizeof(battery), "%d%%", menu->battery_percent);
+        for (unsigned row = first; row < rows && row < first + VISIBLE_ROWS; row++) {
+            const unsigned i = row + (!audio->offline_mode && row >= STICKS3_ROOT_TRACKS);
             const char *value = NULL;
             if (i == STICKS3_ROOT_SPEAKER) value = on_off[menu->speaker];
+            if (i == STICKS3_ROOT_VOLUME) value = volumes[menu->volume];
+            if (i == STICKS3_ROOT_SHAKE) value = on_off[menu->shake_enabled];
+            if (i == STICKS3_ROOT_SCREEN_TIMEOUT) value = timeouts[menu->screen_timeout];
+            if (i == STICKS3_ROOT_SHUTDOWN) value = shutdown_timeouts[menu->shutdown_timeout];
+            if (i == STICKS3_ROOT_BATTERY) value = battery;
             if (i == STICKS3_ROOT_ORIENTATION) value = on_off[menu->direction_locked];
             if (i == STICKS3_ROOT_WAVEFORM) value = speeds[menu->waveform_speed];
-            const unsigned y = ROW_HEIGHT * row;
+            const unsigned y = ROW_HEIGHT * (row - first);
             const bool selected = row == menu->selected;
             const uint16_t color = selected ? TEXT : SECONDARY;
             if (selected) fill_rect(pixels, 0, y, STICKS3_WIDTH, ROW_HEIGHT, MENU_HIGHLIGHT);
-            text_width_or_draw(pixels, font, labels[i], 0, y + 1, 1, color);
+            draw_menu_icon(pixels, i, 4, y + 3, color);
+            text_width_or_draw(pixels, font, labels[i], 22, y + 1, 1, color);
             if (value) {
                 const int width = text_width_or_draw(NULL, font, value, 0, 0, 1, 0);
-                text_width_or_draw(pixels, font, value, STICKS3_WIDTH - width, y + 1, 1, color);
+                text_width_or_draw(pixels, font, value, STICKS3_WIDTH - width, y + 1, 1,
+                                   menu_value_color(value, color));
             }
-            row++;
         }
-        break;
-    }
-    case STICKS3_MENU_SPEAKER: {
-        text_width_or_draw(pixels, font, "扬声器", 2, 2, 1, TEXT);
-        menu_row(pixels, font, top, menu->selected == 0, "同步输出", on_off[menu->speaker], elapsed);
-        const char *const volumes[] = {"低", "中", "高"};
-        menu_row(pixels, font, top + line, menu->selected == 1, "音量", volumes[menu->volume], elapsed);
         break;
     }
     case STICKS3_MENU_TRACKS:
@@ -340,7 +413,8 @@ void sticks3_screen_overlay(uint16_t *pixels, const uint8_t *font, const sticks3
             const uint32_t seconds = row->duration_ms / 1000;
             char duration[16];
             snprintf(duration, sizeof(duration), "%" PRIu32 ":%02" PRIu32, seconds / 60, seconds % 60);
-            menu_row(pixels, font, top + line * i, menu->first_track + i == menu->selected, row->name, duration, elapsed);
+            menu_row(pixels, font, top + line * i, menu->first_track + i == menu->selected,
+                     row->name, duration, elapsed);
         }
         break;
     case STICKS3_MENU_STORAGE:
@@ -361,8 +435,8 @@ void sticks3_screen_overlay(uint16_t *pixels, const uint8_t *font, const sticks3
     }
     case STICKS3_MENU_HELP: {
         const char *const pages[][4] = {
-            {"帮助 1/2", "主键  播放或暂停", "侧键单按  下一首", "侧键连按  打开菜单"},
-            {"帮助 2/2", "侧键单按  移动选中", "侧键连按  返回", "主键  确认或切换"},
+            {"帮助 1/2", "主键  播放或暂停", "侧键单按  下一首", "侧键长按  打开菜单"},
+            {"帮助 2/2", "侧键单按  移动选中", "侧键长按  返回", "主键  确认或切换"},
         };
         for (unsigned i = 0; i < 4; i++) {
             text_width_or_draw(pixels, font, pages[menu->selected][i], 2, 2 + line * i, 1, TEXT);
@@ -372,4 +446,5 @@ void sticks3_screen_overlay(uint16_t *pixels, const uint8_t *font, const sticks3
     }
     case STICKS3_MENU_CLOSED: break;
     }
+    if (menu->toast) draw_toast(pixels, font, menu->toast);
 }

@@ -60,6 +60,30 @@ esp_err_t sticks3_board_init(void)
 
 esp_err_t sticks3_lcd_power(void) { return configure_pmic_output(2, true); }
 
+int sticks3_battery_percent(void)
+{
+    uint8_t voltage[2];
+    if (read_regs(pmic, 0x22, voltage, sizeof(voltage)) != ESP_OK) return -1;
+    const int mv = voltage[0] | (voltage[1] << 8);
+    if (!mv) return -1;
+    const int percent = (mv - 3300) / 8;
+    return percent < 0 ? 0 : percent > 100 ? 100 : percent;
+}
+
+bool sticks3_on_battery(void)
+{
+    enum { PM1_POWER_SOURCE = 0x04, PM1_INPUTS = 0x03, PM1_BATTERY = 0x04 };
+    uint8_t source;
+    return read_regs(pmic, PM1_POWER_SOURCE, &source, 1) == ESP_OK &&
+        (source & (PM1_INPUTS | PM1_BATTERY)) == PM1_BATTERY;
+}
+
+esp_err_t sticks3_power_off(void)
+{
+    enum { PM1_SYSTEM_COMMAND = 0x0c, PM1_SHUTDOWN = 0xa1 };
+    return write_reg(pmic, PM1_SYSTEM_COMMAND, PM1_SHUTDOWN);
+}
+
 esp_err_t sticks3_imu_start(void)
 {
     uint8_t chip;
@@ -97,14 +121,21 @@ bool sticks3_imu_read(int16_t xyz[3])
 
 esp_err_t sticks3_speaker_power(bool enable)
 {
-    if (!enable) return configure_pmic_output(3, false);
+    enum { DAC_MUTE_REG = 0x31, DAC_MUTED = 0x60, CODEC_SETTLE_MS = 20, AMP_STARTUP_MS = 45, AMP_STOP_MS = 2 };
     ESP_RETURN_ON_ERROR(configure_pmic_output(3, false), TAG, "speaker amp off");
+    if (!enable) {
+        vTaskDelay(pdMS_TO_TICKS(AMP_STOP_MS));
+        return write_reg(codec, DAC_MUTE_REG, DAC_MUTED);
+    }
     const uint8_t registers[][2] = {
-        {0x00, 0x80}, {0x01, 0xb5}, {0x02, 0x18}, {0x09, 0x0c},
+        {0x00, 0x80}, {0x01, 0xb5}, {0x02, 0x18}, {0x09, 0x0c}, {DAC_MUTE_REG, DAC_MUTED},
         {0x0d, 0x01}, {0x12, 0x00}, {0x13, 0x10}, {0x32, 0xbf}, {0x37, 0x08},
     };
     for (unsigned i = 0; i < sizeof(registers) / sizeof(registers[0]); i++) {
         ESP_RETURN_ON_ERROR(i2c_master_transmit(codec, registers[i], sizeof(registers[i]), 100), TAG, "ES8311 setup");
     }
-    return pmic_bits(0x11, 1u << 3, 1u << 3);
+    vTaskDelay(pdMS_TO_TICKS(CODEC_SETTLE_MS));
+    ESP_RETURN_ON_ERROR(pmic_bits(0x11, 1u << 3, 1u << 3), TAG, "speaker amp on");
+    vTaskDelay(pdMS_TO_TICKS(AMP_STARTUP_MS));
+    return write_reg(codec, DAC_MUTE_REG, 0);
 }

@@ -5,6 +5,7 @@
 #include "sticks3_screen.h"
 #include "sticks3_speaker.h"
 
+#include <stdatomic.h>
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_app_desc.h"
@@ -19,19 +20,41 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 enum { PANEL_WIDTH = STICKS3_HEIGHT, PANEL_HEIGHT = STICKS3_WIDTH,
        PANEL_STRIP_ROWS = 20, BACKLIGHT_GPIO = GPIO_NUM_38, PANEL_STRIP_PIXELS = PANEL_WIDTH * PANEL_STRIP_ROWS };
 static const char *TAG = "sticks3-display";
+static const char *const screen_timeout_key = "screen_timeout";
+static const char *const shutdown_timeout_key = "shutdown_time";
+static const char *const shake_key = "speaker_shake";
 extern const uint8_t sticks3_font[] asm("_binary_sticks3_font_bin_start");
 
 static TaskHandle_t display;
 static sticks3_buttons_t buttons;
+static atomic_bool screen_off;
+
+static uint8_t load_setting(nvs_handle_t settings, const char *key, unsigned count)
+{
+    uint8_t value;
+    const esp_err_t result = nvs_get_u8(settings, key, &value);
+    if (result == ESP_OK) return value < count ? value : 0;
+    if (result != ESP_ERR_NVS_NOT_FOUND) ESP_ERROR_CHECK_WITHOUT_ABORT(result);
+    return 0;
+}
+
+static void save_setting(nvs_handle_t settings, const char *key, uint8_t value)
+{
+    esp_err_t result = nvs_set_u8(settings, key, value);
+    if (result == ESP_OK) result = nvs_commit(settings);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(result);
+}
 
 void sticks3_display_poll_buttons(uint32_t now_ms)
 {
     const unsigned events = sticks3_buttons_update(&buttons, gpio_get_level(GPIO_NUM_11) == 0,
-                                                   gpio_get_level(GPIO_NUM_12) == 0, now_ms);
+                                                   gpio_get_level(GPIO_NUM_12) == 0,
+                                                   atomic_load(&screen_off), now_ms);
     if (events) xTaskNotify(display, events, eSetBits);
 }
 
@@ -107,6 +130,7 @@ static void display_task(void *arg)
     ESP_ERROR_CHECK(esp_flash_get_size(NULL, &flash_bytes));
     sticks3_menu_t menu = {
         .waveform_speed = STICKS3_WAVE_MEDIUM,
+        .battery_percent = -1,
         .about = {
             .firmware_version = esp_app_get_description()->version,
             .serial = device_identity()->serial,
@@ -114,7 +138,14 @@ static void display_task(void *arg)
             .psram_mib = esp_psram_get_size() / (1024 * 1024),
         },
     };
+    nvs_handle_t settings;
+    ESP_ERROR_CHECK(nvs_open("micbridge", NVS_READWRITE, &settings));
+    menu.screen_timeout = load_setting(settings, screen_timeout_key, STICKS3_SCREEN_TIMEOUT_COUNT);
+    menu.shutdown_timeout = load_setting(settings, shutdown_timeout_key, STICKS3_SHUTDOWN_TIMEOUT_COUNT);
+    menu.shake_enabled = load_setting(settings, shake_key, 2);
+
     sticks3_orientation_t orientation = {0};
+    sticks3_shake_t shake = {0};
     audio_stream_sticks3_view(&view, menu.waveform_speed);
     sticks3_screen_draw(&screen, pixels, sticks3_font, &view, esp_timer_get_time() / 1000);
     flush_frame(panel, done, pixels, dma, false);
@@ -123,6 +154,10 @@ static void display_task(void *arg)
     ESP_ERROR_CHECK_WITHOUT_ABORT(sticks3_speaker_start());
     const esp_err_t imu_result = sticks3_imu_start();
     ESP_ERROR_CHECK_WITHOUT_ABORT(imu_result);
+    sticks3_screen_idle_t idle = {.last_activity_ms = esp_timer_get_time() / 1000};
+    sticks3_shutdown_idle_t shutdown = {0};
+    bool on_battery = false;
+    uint32_t last_power_poll = idle.last_activity_ms;
     uint32_t last_orientation = 0;
     TickType_t frame_time = xTaskGetTickCount();
     while (1) {
@@ -130,11 +165,57 @@ static void display_task(void *arg)
         const uint32_t now = esp_timer_get_time() / 1000;
         uint32_t events = 0;
         xTaskNotifyWait(0, UINT32_MAX, &events, 0);
+        int16_t xyz[3];
+        const bool update_orientation = !idle.off && now - last_orientation >= 80;
+        const bool motion_read = imu_result == ESP_OK && (menu.shake_enabled || update_orientation) &&
+            sticks3_imu_read(xyz);
+        if (motion_read && menu.shake_enabled && sticks3_shake_update(&shake, xyz, now)) events |= STICKS3_SHAKE;
+        const bool poll_power = now - last_power_poll >= 1000;
+        if (poll_power) {
+            last_power_poll = now;
+            on_battery = menu.shutdown_timeout != STICKS3_SHUTDOWN_NEVER && sticks3_on_battery();
+        }
+        const bool active = events || (poll_power && (!gpio_get_level(GPIO_NUM_11) || !gpio_get_level(GPIO_NUM_12)));
+        if (sticks3_shutdown_due(&shutdown, menu.shutdown_timeout, on_battery, active, now) && poll_power) {
+            ESP_ERROR_CHECK_WITHOUT_ABORT(sticks3_power_off());
+            shutdown.last_activity_ms = now;
+        }
+        const bool was_off = idle.off;
+        events = sticks3_screen_idle_update(&idle, menu.screen_timeout, events, now);
+        if (idle.off) {
+            if (!was_off) {
+                atomic_store(&screen_off, true);
+                ESP_ERROR_CHECK(gpio_set_level(BACKLIGHT_GPIO, 0));
+                ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, false));
+            }
+            continue;
+        }
+        if (was_off) {
+            ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, true));
+            ESP_ERROR_CHECK(gpio_set_level(BACKLIGHT_GPIO, 1));
+            atomic_store(&screen_off, false);
+        }
         audio_stream_sticks3_view(&view, menu.waveform_speed);
+        const sticks3_menu_page_t previous_page = menu.page;
+        const sticks3_screen_timeout_t previous_screen = menu.screen_timeout;
+        const sticks3_shutdown_timeout_t previous_shutdown = menu.shutdown_timeout;
+        const bool previous_shake = menu.shake_enabled;
         sticks3_menu_update(&menu, &view, events, now);
-        if (imu_result == ESP_OK && now - last_orientation >= 80) {
-            int16_t xyz[3];
-            if (sticks3_imu_read(xyz)) sticks3_orientation_update(&orientation, xyz, menu.direction_locked);
+        if (menu.page == STICKS3_MENU_ROOT && (poll_power || was_off || previous_page != STICKS3_MENU_ROOT)) {
+            menu.battery_percent = sticks3_battery_percent();
+        }
+        if (menu.screen_timeout != previous_screen) {
+            save_setting(settings, screen_timeout_key, menu.screen_timeout);
+        }
+        if (menu.shutdown_timeout != previous_shutdown) {
+            save_setting(settings, shutdown_timeout_key, menu.shutdown_timeout);
+        }
+        if (menu.shake_enabled != previous_shake) {
+            save_setting(settings, shake_key, menu.shake_enabled);
+            shake = (sticks3_shake_t){0};
+        }
+        if (update_orientation && imu_result == ESP_OK) {
+            if (motion_read) sticks3_orientation_update(&orientation, xyz, menu.direction_locked);
             last_orientation = now;
         }
         screen.primary_left = orientation.primary_left;
