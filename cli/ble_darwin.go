@@ -28,6 +28,7 @@ type bleLink struct {
 	name, audioProfile, audioChannels cbgo.Characteristic
 	store, segments                   cbgo.Characteristic
 	restartControl, streamButton      cbgo.Characteristic
+	nextTrackButton                   cbgo.Characteristic
 	ack                               cbgo.Characteristic
 	acks                              bleAckQueue
 	ackSubscribed                     bool
@@ -35,6 +36,7 @@ type bleLink struct {
 	hasName, hasProfile, hasChannels  bool
 	hasStore, hasSegments             bool
 	hasRestart, hasStreamButton       bool
+	hasNextTrack                      bool
 }
 
 func connectBLE(ctx context.Context, id string) (*bleLink, error) {
@@ -115,6 +117,8 @@ func (l *bleLink) discover() error {
 				l.restartControl, l.hasRestart = characteristic, true
 			case bleStreamRequestUUID:
 				l.streamButton, l.hasStreamButton = characteristic, true
+			case bleNextTrackUUID:
+				l.nextTrackButton, l.hasNextTrack = characteristic, true
 			case bleAckUUID:
 				l.ack, haveAck = characteristic, true
 			}
@@ -214,6 +218,15 @@ func (l *bleLink) streamRequest() (byte, bool, error) {
 	}
 	var value [1]byte
 	n, err := l.read(value[:], l.streamButton)
+	return value[0], n == 1, err
+}
+
+func (l *bleLink) nextTrackRequest() (byte, bool, error) {
+	if !l.hasNextTrack {
+		return 0, false, nil
+	}
+	var value [1]byte
+	n, err := l.read(value[:], l.nextTrackButton)
 	return value[0], n == 1, err
 }
 

@@ -57,10 +57,13 @@ type daemon struct {
 	writing        bool
 	playRequested  bool
 	stop           context.CancelFunc
+	next           context.CancelFunc
 	name, serial   string
 	event          string
 	buttonCount    byte
 	buttonReady    bool
+	nextCount      byte
+	nextReady      bool
 	streamProgress func(audioStatus) audioStatus
 	resumePaused   bool
 	transfer       storageStatus
@@ -208,6 +211,12 @@ func (d *daemon) handle(ctx context.Context, req request) (audioStatus, error) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if req.Command == "next" {
+		if d.next != nil {
+			d.next()
+		}
+		return audioStatus{}, nil
+	}
 	if d.link == nil {
 		if req.Command == "reconnect" && !d.streamActive {
 			return d.open(ctx)

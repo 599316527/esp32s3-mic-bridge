@@ -73,6 +73,7 @@ type AudioLink = {
   readonly readProfile: () => Promise<DataView | undefined>;
   readonly readChannels: () => Promise<AudioChannels | undefined>;
   readonly readStreamRequest: () => Promise<DataView | undefined>;
+  readonly readNextTrackRequest: () => Promise<DataView | undefined>;
   readonly readStore: () => Promise<DataView | undefined>;
   readonly readStoreSegments: (sector: number) => Promise<DataView | undefined>;
   readonly writeStore: (value: Uint8Array<ArrayBuffer>) => Promise<void>;
@@ -153,6 +154,7 @@ async function connectBluetooth(device: BluetoothDevice, onDisconnect: () => voi
     const name = await optionalCharacteristic("6");
     const restart = await optionalCharacteristic("7");
     const streamRequest = await optionalCharacteristic("8");
+    const nextTrackRequest = await optionalCharacteristic("e");
     const profile = await optionalCharacteristic("9");
     const channels = await optionalCharacteristic("b");
     const store = await optionalCharacteristic("c");
@@ -180,6 +182,7 @@ async function connectBluetooth(device: BluetoothDevice, onDisconnect: () => voi
         return count;
       },
       async readStreamRequest() { return streamRequest?.readValue(); },
+      async readNextTrackRequest() { return nextTrackRequest?.readValue(); },
       async readStore() { return store?.readValue(); },
       async readStoreSegments(sector) {
         if (!storeSegments) return undefined;
@@ -226,7 +229,7 @@ async function connectBluetooth(device: BluetoothDevice, onDisconnect: () => voi
 
 export async function connect(target: ConnectionTarget, onDisconnect: (reason?: string) => void,
   bundledVersion: string, reconnect = false, onStreamRequest?: () => void,
-  expectedFormat?: ExpectedAudioFormat): Promise<AudioConnection> {
+  expectedFormat?: ExpectedAudioFormat, onNextTrackRequest?: () => void): Promise<AudioConnection> {
   const abort = new AbortController();
   let queue: Promise<void> = Promise.resolve();
   let initialized = false;
@@ -311,22 +314,22 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
     }).finally(() => listener.abort());
     return notified ?? readAudio();
   } : undefined;
-  const readStreamRequest = () => operation(async () => {
-    const value = await link.readStreamRequest();
+  const readButton = (read: AudioLink["readStreamRequest"]) => operation(async () => {
+    const value = await read();
     if (!value) return undefined;
     if (value.byteLength !== 1) throw new ProtocolError(messages.errors.protocolVersion);
     return value.getUint8(0);
   });
 
-  function watchStreamRequest(initial: number, start: () => void): void {
+  function watchButton(initial: number, read: AudioLink["readStreamRequest"], action: () => void): void {
     let previous = initial;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async (): Promise<void> => {
       try {
-        const current = await readStreamRequest();
+        const current = await readButton(read);
         if (current !== undefined && current !== previous && !abort.signal.aborted) {
           previous = current;
-          start();
+          action();
         }
       } catch (error) {
         if (!abort.signal.aborted) console.warn(error);
@@ -358,7 +361,8 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
       }
       return saved;
     }) : undefined;
-    const streamRequest = onStreamRequest && await readStreamRequest();
+    const streamRequest = onStreamRequest && await readButton(link.readStreamRequest);
+    const nextTrackRequest = onNextTrackRequest && await readButton(link.readNextTrackRequest);
     const rawStorage = await operation(link.readStore);
     const offline: OfflineDevice | undefined = rawStorage?.byteLength === 20 && rawStorage.getUint32(0, true) > 0 ? {
       read: () => operation(async () => decodeStorage(await link.readStore())),
@@ -421,7 +425,7 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
     } : undefined;
     initialized = true;
     if (onStreamRequest && streamRequest !== undefined) {
-      watchStreamRequest(streamRequest, onStreamRequest);
+      watchButton(streamRequest, link.readStreamRequest, onStreamRequest);
       if (target.kind === "usb") {
         globalThis.window?.addEventListener("pagehide", event => {
           void close().catch(error => console.warn(error)).finally(() => {
@@ -429,6 +433,9 @@ export async function connect(target: ConnectionTarget, onDisconnect: (reason?: 
           });
         }, { once: true, signal: abort.signal });
       }
+    }
+    if (onNextTrackRequest && nextTrackRequest !== undefined) {
+      watchButton(nextTrackRequest, link.readNextTrackRequest, onNextTrackRequest);
     }
     return {
       get sampleRate() { return configuredRate ?? status.sampleRate; },

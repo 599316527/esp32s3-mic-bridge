@@ -145,6 +145,12 @@ func (l *usbLink) streamRequest() (byte, bool, error) {
 	return value[0], n == 1, err
 }
 
+func (l *usbLink) nextTrackRequest() (byte, bool, error) {
+	var value [1]byte
+	n, err := l.readOptional(0x4c, value[:])
+	return value[0], n == 1, err
+}
+
 func (l *usbLink) writeName(data []byte) error {
 	n, err := l.control(0x41, 0x45, data)
 	if err == nil && n != len(data) {

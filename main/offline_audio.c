@@ -43,6 +43,8 @@ static audio_name_t write_name;
 static uint8_t page[OFFLINE_PAGE];
 static uint32_t track;
 static uint32_t position;
+static uint32_t track_index;
+static uint32_t track_count;
 static bool playing;
 static struct {
     uint32_t next;
@@ -176,6 +178,7 @@ void offline_audio_init(offline_flash_t flash)
 {
     storage = flash;
     used = track = position = 0;
+    track_index = track_count = 0;
     revision = 0;
     playing = false;
     reset_decoder(true);
@@ -209,6 +212,7 @@ void offline_audio_init(offline_flash_t flash)
             record.bytes > limit - used - OFFLINE_PAGE ||
             !valid_opus_header(record, storage.flash + physical_offset(used + OFFLINE_PAGE))) break;
         used += footprint(record.bytes);
+        track_count++;
     }
 }
 
@@ -277,6 +281,8 @@ stream_result_t offline_audio_delete(uint32_t offset, uint32_t expected_revision
             ((used - offset - bytes) / OFFLINE_SECTOR) * sizeof(uint16_t));
     used -= bytes;
     track = position = 0;
+    track_index = 0;
+    track_count--;
     return STREAM_OK;
 }
 
@@ -296,6 +302,7 @@ stream_result_t offline_audio_begin(uint32_t format, uint32_t bytes, bool replac
     if (replace) {
         if (!save_index(0, 0, 0)) return STREAM_INVALID;
         used = track = position = 0;
+        track_index = track_count = 0;
     } else if (!revision && !save_index(used / OFFLINE_SECTOR, 0, 0)) {
         return STREAM_INVALID;
     }
@@ -369,6 +376,7 @@ stream_result_t offline_audio_finish(void)
         return STREAM_INVALID;
     }
     used = end;
+    track_count++;
     offline_audio_abort();
     return STREAM_OK;
 }
@@ -400,6 +408,69 @@ uint32_t offline_audio_format(void)
     return used ? record_at(track).format & ~OFFLINE_FORMAT_OPUS : 0;
 }
 
+static uint32_t track_offset(uint32_t index)
+{
+    uint32_t offset = 0;
+    for (uint32_t i = 0; i < index; i++) offset += footprint(record_at(offset).bytes);
+    return offset;
+}
+
+bool offline_audio_track_info(uint32_t index, char name[OFFLINE_NAME_BYTES + 1], uint32_t *duration_ms)
+{
+    if (index >= track_count) return false;
+    const uint32_t offset = track_offset(index);
+    const size_t length = offline_audio_segment_name(offset, (uint8_t *)name);
+    name[length] = '\0';
+    *duration_ms = offline_audio_segment_ms(offset);
+    return true;
+}
+
+bool offline_audio_select_track(uint32_t index)
+{
+    if (index >= track_count || total) return false;
+    reset_decoder(true);
+    track = track_offset(index);
+    track_index = index;
+    position = 0;
+    playing = true;
+    return true;
+}
+
+bool offline_audio_next_track(void)
+{
+    if (track_count < 2 || total) return false;
+    reset_decoder(true);
+    track += footprint(record_at(track).bytes);
+    if (++track_index == track_count) track = track_index = 0;
+    position = 0;
+    return true;
+}
+
+static uint32_t opus_pcm_bytes(const uint8_t *header, uint32_t format)
+{
+    const uint32_t rate = AUDIO_FORMAT_RATE(format);
+    const uint32_t frames = ((uint64_t)read32(header + 4) * rate + 47999u) / 48000u;
+    return frames * 2u * AUDIO_FORMAT_CHANNELS(format);
+}
+
+offline_playback_status_t offline_audio_playback_status(void)
+{
+    if (!used) return (offline_playback_status_t){0};
+    const audio_record_t record = record_at(track);
+    offline_playback_status_t status = {
+        .format = record.format,
+        .played_bytes = position,
+        .total_bytes = record.format & OFFLINE_FORMAT_OPUS ?
+            opus_pcm_bytes(storage.flash + physical_offset(track + OFFLINE_PAGE),
+                           record.format & ~OFFLINE_FORMAT_OPUS) : record.bytes,
+        .index = track_index,
+        .count = track_count,
+        .playing = playing,
+    };
+    offline_audio_segment_name(track, (uint8_t *)status.name);
+    return status;
+}
+
 static size_t render_opus(audio_record_t record, uint32_t format, uint32_t payload, uint8_t *output, size_t size,
                           uint32_t *end)
 {
@@ -410,7 +481,7 @@ static size_t render_opus(audio_record_t record, uint32_t format, uint32_t paylo
     const uint32_t pcm_bytes = rate / 50u * frame_bytes;
     const uint8_t *header = storage.flash + physical_offset(payload);
     const uint32_t skip = (read32(header) * rate / 48000u) * frame_bytes;
-    *end = (uint32_t)(((uint64_t)read32(header + 4) * rate + 47999u) / 48000u) * frame_bytes;
+    *end = opus_pcm_bytes(header, format);
     if (!offline_opus_supported()) return *end - position < size ? *end - position : size;
     const uint32_t offset = position + skip;
     const uint32_t current = offset / pcm_bytes;
@@ -465,7 +536,8 @@ void offline_audio_render(uint32_t format, uint8_t *output, size_t size)
         size -= count;
         if (position == end) {
             track += footprint(record.bytes);
-            if (track == used) track = 0;
+            track_index++;
+            if (track == used) track = track_index = 0;
             position = 0;
             reset_decoder(false);
         }

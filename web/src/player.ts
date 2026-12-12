@@ -71,6 +71,8 @@ const devices = createDevices(current => {
   if (state.mode === "offline" || state.controlling) return;
   if (state.phase === "preloading") active?.start();
   else void togglePlayback();
+}, () => {
+  void skipTrack();
 });
 devices.setAutoReconnect(state.autoReconnect);
 
@@ -140,10 +142,10 @@ function reorder(source: string, target: string): void {
   preloadFirst();
 }
 
-function nextTrack(id: string): Track | undefined {
+function nextTrack(id: string, skipCurrent = false): Track | undefined {
   const index = state.tracks.findIndex(track => track.id === id);
   if (index < 0) return;
-  if (state.playbackMode === "single") return state.tracks[index];
+  if (state.playbackMode === "single" && !skipCurrent) return state.tracks[index];
   return state.tracks[index + 1] ?? (state.playbackMode === "all" ? state.tracks[0] : undefined);
 }
 
@@ -250,6 +252,15 @@ async function stop(): Promise<boolean> {
   publish({ controlling: false });
   if (failure) feedback.toast("error", localizedMessage(failure.reason, messages.errors.commandFailed));
   return failure === undefined;
+}
+
+async function skipTrack(): Promise<void> {
+  if (state.mode === "offline" || state.controlling || !state.currentId || state.tracks.length < 2) return;
+  const autoplay = Boolean(active?.started() && state.phase !== "paused");
+  const next = nextTrack(state.currentId, true);
+  if (!await stop()) return;
+  if (next) loadTrack(next, autoplay);
+  else clearTrack("done");
 }
 
 async function removeTracks(id?: string | readonly string[]): Promise<void> {

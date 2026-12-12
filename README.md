@@ -10,10 +10,10 @@ then use the web app to stream audio to MicBridge.
 
 | Board | Control connection | USB microphone output |
 | --- | --- | --- |
-| ESP32-S3 | USB or Bluetooth LE | 16, 24, 32, or 48 kHz, mono or stereo. Defaults to 48 kHz stereo over USB and 16 kHz mono over Bluetooth |
+| YD-ESP32-S3 or M5Stack StickS3 | USB or Bluetooth LE | 16, 24, 32, or 48 kHz, mono or stereo. Defaults to 48 kHz stereo over USB and 16 kHz mono over Bluetooth |
 | RP2040 | USB | 16, 24, 32, or 48 kHz, mono or stereo. Defaults to 16 kHz stereo |
 
-### ESP32-S3 hardware
+### YD-ESP32-S3 hardware
 
 Bluetooth uses `MicBridge-XXXX` and USB
 audio uses `BridgeMic-XXXX`. Both names end in the last four characters of the
@@ -50,11 +50,12 @@ or resume streaming the current track. The RGB LED turns white for one second.
 ## Use
 
 1. Connect the board's USB data port to the computer running the recording
-   application. On ESP32-S3, use the COM port for flashing and logs.
+   application. On YD-ESP32-S3, use the COM port for flashing and logs.
 2. Build the project, run `sh scripts/serve.sh`, and open
    **http://localhost:18765** in desktop Chrome or Edge. To flash the board,
-   use [the RP2040 instructions](#build-and-flash-rp2040) or the ESP32-S3
-   **Flash firmware** button on the home screen.
+   follow the instructions for [Pico](#build-and-flash-rp2040) or
+   [StickS3](#build-and-flash-m5stack-sticks3), or use **Flash firmware** on
+   the home screen for YD-ESP32-S3.
 3. Choose **Connect via USB** if the browser and recording app are on the same computer.
    Use a data cable on the board's **USB** port. The browser sends audio and the
    recording app receives it through the same cable. On ESP32-S3, choose
@@ -95,12 +96,13 @@ If only part of the last file fits, MicBridge saves that part.
 Replacing stored audio requires firmware v0.2.13 or newer.
 
 After disconnecting the web app or CLI, leave the board's USB data port plugged
-into the recording device. Press **BOOT** on ESP32-S3 or **BOOTSEL** on Pico to
-start or pause the saved audio. The device loops through saved tracks and starts
+into the recording device. Press the front button on StickS3, **BOOT** on
+YD-ESP32-S3, or **BOOTSEL** on Pico to start or pause the saved audio. The
+device loops through saved tracks and starts
 paused from the beginning after a restart. Each track uses the format selected
 when it was written. Switching between tracks with different formats causes the
 USB microphone to reconnect.
-During offline playback, the ESP32-S3 LED pulses yellow and the Pico LED
+During offline playback, the YD-ESP32-S3 LED pulses yellow and the Pico LED
 alternates one second on and one second off.
 
 ## CLI for macOS and Windows
@@ -208,6 +210,36 @@ sh scripts/build.sh
 Firmware is generated in `build/`. The build also packages
 `web/dist/firmware.json` for ESP32-S3 and `web/dist/micbridge-rp2040.uf2`
 for Raspberry Pi Pico. `web/dist/firmware-version.json` describes both images.
+
+## Build and flash M5Stack StickS3
+
+Run `sh scripts/build-sticks3.sh` with Docker running to build the 8 MB image.
+Connect the StickS3's USB-C data port and hold the power button until the green
+LED blinks. Release it to enter download mode, then flash with esptool v5:
+
+```sh
+cd build/sticks3
+esptool --chip esp32s3 --port /dev/cu.usbmodem1101 --before usb-reset --after watchdog-reset write-flash @flash_args
+```
+
+Replace `/dev/cu.usbmodem1101` with the board's serial port. After flashing,
+the same USB-C port exposes `BridgeMic-XXXX`. Press the front **KEY1** button
+to play, pause, or resume the connected playlist or saved offline audio. The
+power button remains the download-mode and power control.
+
+The screen stays in landscape and flips when **KEY1** moves to the other side.
+During streaming it shows the audio format, loaded duration, and waveform.
+Offline playback shows the file name, audio format, elapsed and total time,
+and a progress bar. Long file names scroll left, with a three-second pause at
+the start of each loop.
+
+Tap the side button (**KEY2**) once for the next track or twice to open the
+menu. In the menu, a single side-button press moves the selection, a double
+press goes back, and **KEY1** confirms. The menu keeps playback running. Use
+**扬声器** to monitor the microphone feed through the built-in speaker and set
+its volume. **方向锁定** holds the current orientation. In offline mode,
+**音频列表** starts playback of the selected file. Streaming track changes
+from **KEY2** require a web console or CLI built from this checkout.
 
 ## Build and flash RP2040
 

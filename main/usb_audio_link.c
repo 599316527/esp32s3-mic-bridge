@@ -20,6 +20,7 @@
 #define USB_AUDIO_CHANNELS_REQUEST 0x49
 #define USB_AUDIO_STORE_REQUEST 0x4a
 #define USB_AUDIO_SEGMENTS_REQUEST 0x4b
+#define USB_NEXT_TRACK_REQUEST 0x4c
 #define USB_AUDIO_HEADER_SIZE 12
 
 static stream_result_t last_result;
@@ -183,6 +184,15 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
         if (stage != CONTROL_STAGE_SETUP) return true;
         if (audio_stream_select_source(AUDIO_SOURCE_USB) != STREAM_OK) return false;
         return tud_control_status(rhport, request);
+#if CONFIG_MICBRIDGE_STICKS3
+    case USB_NEXT_TRACK_REQUEST: {
+        static uint8_t requests;
+        if (request->bmRequestType != 0xc1 || request->wIndex != USB_AUDIO_LINK_INTERFACE || request->wValue != 0) return false;
+        if (stage != CONTROL_STAGE_SETUP) return true;
+        requests = audio_protocol_next_track_requests(AUDIO_SOURCE_USB);
+        return tud_control_xfer(rhport, request, &requests, sizeof(requests));
+    }
+#endif
     default:
         return false;
     }

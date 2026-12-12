@@ -42,6 +42,9 @@ static const ble_uuid128_t audio_ack_uuid = AUDIO_UUID(10);
 static const ble_uuid128_t audio_channels_uuid = AUDIO_UUID(11);
 static const ble_uuid128_t store_uuid = AUDIO_UUID(12);
 static const ble_uuid128_t store_segments_uuid = AUDIO_UUID(13);
+#if CONFIG_MICBRIDGE_STICKS3
+static const ble_uuid128_t next_track_uuid = AUDIO_UUID(14);
+#endif
 
 static int access_store_segments(uint16_t connection, uint16_t handle,
                                  struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -95,7 +98,10 @@ static int access_stream_request(uint16_t connection, uint16_t handle,
     (void)connection;
     (void)handle;
     (void)arg;
-    const uint8_t value = audio_protocol_stream_requests(AUDIO_SOURCE_BLE);
+    uint8_t value = audio_protocol_stream_requests(AUDIO_SOURCE_BLE);
+#if CONFIG_MICBRIDGE_STICKS3
+    if (arg) value = audio_protocol_next_track_requests(AUDIO_SOURCE_BLE);
+#endif
     return os_mbuf_append(ctxt->om, &value, sizeof(value)) == 0 ?
            0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
@@ -262,6 +268,11 @@ static const struct ble_gatt_svc_def services[] = {{
     }, {
         .uuid = &store_segments_uuid.u, .access_cb = access_store_segments,
         .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE,
+#if CONFIG_MICBRIDGE_STICKS3
+    }, {
+        .uuid = &next_track_uuid.u, .access_cb = access_stream_request,
+        .arg = (void *)&next_track_uuid, .flags = BLE_GATT_CHR_F_READ,
+#endif
     }, {0}},
 }, {0}};
 

@@ -12,6 +12,10 @@ void audio_protocol_request_restart(void);
 void audio_protocol_profile(uint8_t value[AUDIO_PROFILE_SIZE], audio_source_t source);
 void audio_protocol_request_stream(audio_source_t source);
 uint8_t audio_protocol_stream_requests(audio_source_t source);
+#if CONFIG_MICBRIDGE_STICKS3
+void audio_protocol_request_next_track(audio_source_t source);
+uint8_t audio_protocol_next_track_requests(audio_source_t source);
+#endif
 bool audio_protocol_store_busy(void);
 void audio_protocol_store_disconnect(audio_source_t source);
 void audio_protocol_store_status(audio_source_t source, uint8_t value[OFFLINE_STATUS_SIZE]);

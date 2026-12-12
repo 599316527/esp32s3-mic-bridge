@@ -17,6 +17,7 @@ const (
 	bleAckUUID                     = "83b9000a-0c40-4b33-ae46-8a7b612bed12"
 	bleRestartUUID                 = "83b90007-0c40-4b33-ae46-8a7b612bed12"
 	bleStreamRequestUUID           = "83b90008-0c40-4b33-ae46-8a7b612bed12"
+	bleNextTrackUUID               = "83b9000e-0c40-4b33-ae46-8a7b612bed12"
 	bleStoreUUID                   = "83b9000c-0c40-4b33-ae46-8a7b612bed12"
 	bleStoreSegmentsUUID           = "83b9000d-0c40-4b33-ae46-8a7b612bed12"
 	audioStatusSize                = 40

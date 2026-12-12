@@ -11,12 +11,14 @@ import (
 	"time"
 )
 
+var errNextTrack = errors.New("next track requested")
+
 func (d *daemon) stream(ctx context.Context, path string, seconds uint32, waitForPlay, compress bool) (audioStatus, error) {
 	if seconds < 1 || seconds > 30 {
 		return audioStatus{}, errors.New("preload must be between 1 and 30 seconds")
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	d.mu.Lock()
 	if d.link == nil {
 		d.mu.Unlock()
@@ -34,16 +36,26 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32, waitFo
 		d.mu.Unlock()
 		return audioStatus{}, errors.New("compressed streaming requires firmware 0.3.1 or later")
 	}
-	d.streamActive, d.stop, d.holdPlayback = true, cancel, waitForPlay
+	d.streamActive, d.holdPlayback = true, waitForPlay
+	d.stop = func() { cancel(context.Canceled) }
+	d.next = func() { cancel(errNextTrack) }
 	rate, channels := d.sampleRate, d.channels
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		d.streamActive, d.playRequested, d.stop = false, false, nil
+		d.next = nil
 		d.holdPlayback = false
 		d.streamProgress, d.resumePaused = nil, false
 		d.mu.Unlock()
 	}()
+	cancelledStatus := func() audioStatus {
+		s := audioStatus{State: idle, SampleRate: rate, Channels: channels}
+		if errors.Is(context.Cause(runCtx), errNextTrack) {
+			s.State = done
+		}
+		return s
+	}
 	var packed []byte
 	var file pcmInput
 	var totalPCM uint32
@@ -70,7 +82,7 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32, waitFo
 	}
 	if err != nil {
 		if ctx.Err() == nil && runCtx.Err() != nil {
-			return audioStatus{State: idle, SampleRate: rate, Channels: channels}, nil
+			return cancelledStatus(), nil
 		}
 		return audioStatus{}, err
 	}
@@ -110,7 +122,7 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32, waitFo
 					return result, err
 				}
 			}
-			return audioStatus{State: idle, SampleRate: rate, Channels: channels}, nil
+			return cancelledStatus(), nil
 		}
 		d.mu.Lock()
 		_, linkErr := readStatus(d.link, d.Transport)
@@ -135,7 +147,7 @@ func (d *daemon) stream(ctx context.Context, path string, seconds uint32, waitFo
 		}
 		if retryErr := d.reconnectStream(runCtx, rate, channels); retryErr != nil {
 			if ctx.Err() == nil && runCtx.Err() != nil {
-				return audioStatus{State: idle, SampleRate: rate, Channels: channels}, nil
+				return cancelledStatus(), nil
 			}
 			return result, errors.Join(err, retryErr)
 		}

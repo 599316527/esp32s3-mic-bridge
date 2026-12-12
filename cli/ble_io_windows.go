@@ -114,6 +114,15 @@ func (l *bleLink) streamRequest() (byte, bool, error) {
 	return value[0], n == 1, err
 }
 
+func (l *bleLink) nextTrackRequest() (byte, bool, error) {
+	if l.nextTrackButton == nil {
+		return 0, false, nil
+	}
+	var value [1]byte
+	n, err := readBLE(l.nextTrackButton, value[:])
+	return value[0], n == 1, err
+}
+
 func (l *bleLink) storeStatus(buf []byte) (int, error) {
 	if l.store == nil {
 		return 0, nil

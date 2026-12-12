@@ -1,0 +1,10 @@
+menu "MicBridge"
+
+config MICBRIDGE_STICKS3
+    bool "Build for M5Stack StickS3"
+    default n
+    help
+        Enable the StickS3 display, controls, and speaker. Use sdkconfig.sticks3
+        for its 8 MB flash.
+
+endmenu

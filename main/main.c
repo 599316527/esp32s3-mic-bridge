@@ -18,9 +18,18 @@
 #include "nvs_flash.h"
 #include "tusb.h"
 #include "usb_microphone.h"
+#if CONFIG_MICBRIDGE_STICKS3
+#include "sticks3_display.h"
+#endif
 
 static const char *TAG = "micbridge";
-static const gpio_num_t boot_button = GPIO_NUM_0;
+#if CONFIG_MICBRIDGE_STICKS3
+static const gpio_num_t playback_button = GPIO_NUM_11;
+static const bool sticks3 = true;
+#else
+static const gpio_num_t playback_button = GPIO_NUM_0;
+static const bool sticks3 = false;
+#endif
 static atomic_bool restart_requested;
 
 enum { LED_DIM = 4, LED_BRIGHT = 8, BOOT_HOLD_MS = 1000 };
@@ -93,21 +102,23 @@ void app_main(void)
     ESP_LOGI(TAG, "Flash: %" PRIu32 " MB | PSRAM: %zu MB",
              flash_bytes / (1024 * 1024), esp_psram_get_size() / (1024 * 1024));
 
-    const led_strip_config_t strip_config = {
-        .strip_gpio_num = 48,
-        .max_leds = 1,
-        .led_model = LED_MODEL_WS2812,
-        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
-    };
-    const led_strip_rmt_config_t rmt_config = {
-        .resolution_hz = 10 * 1000 * 1000,
-    };
-    led_strip_handle_t strip;
-    ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &strip));
-    ESP_ERROR_CHECK(led_strip_clear(strip));
+    led_strip_handle_t strip = NULL;
+    if (!sticks3) {
+        const led_strip_config_t strip_config = {
+            .strip_gpio_num = 48,
+            .max_leds = 1,
+            .led_model = LED_MODEL_WS2812,
+            .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
+        };
+        const led_strip_rmt_config_t rmt_config = {
+            .resolution_hz = 10 * 1000 * 1000,
+        };
+        ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &strip));
+        ESP_ERROR_CHECK(led_strip_clear(strip));
+    }
 
     const gpio_config_t button_config = {
-        .pin_bit_mask = 1ULL << boot_button,
+        .pin_bit_mask = (1ULL << playback_button) | (sticks3 ? 1ULL << GPIO_NUM_12 : 0),
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };
@@ -116,10 +127,13 @@ void app_main(void)
     ESP_ERROR_CHECK(audio_stream_init());
     ESP_ERROR_CHECK(usb_microphone_init());
     ESP_ERROR_CHECK(ble_audio_init());
+#if CONFIG_MICBRIDGE_STICKS3
+    ESP_ERROR_CHECK(sticks3_display_start());
+#endif
     ESP_LOGI(TAG, "USB microphone ready: 16 kHz via Bluetooth or 48 kHz via USB; PSRAM buffer: 4 MB");
     stream_state_t previous = STREAM_IDLE;
     uint32_t previous_color = 0;
-    bool button_sample = gpio_get_level(boot_button) == 0;
+    bool button_sample = gpio_get_level(playback_button) == 0;
     bool button_pressed = button_sample;
     int64_t pressed_at = -1;
     int64_t show_white_until = 0;
@@ -136,19 +150,22 @@ void app_main(void)
             esp_restart();
         }
         const int64_t now = esp_timer_get_time() / 1000;
-        const bool pressed = gpio_get_level(boot_button) == 0;
-        bool short_press = false;
+#if CONFIG_MICBRIDGE_STICKS3
+        sticks3_display_poll_buttons(now);
+#endif
+        const bool pressed = gpio_get_level(playback_button) == 0;
+        bool playback_press = false;
         if (pressed == button_sample && pressed != button_pressed) {
             button_pressed = pressed;
             if (pressed) {
                 pressed_at = now;
             } else {
-                short_press = pressed_at >= 0;
+                playback_press = pressed_at >= 0;
                 pressed_at = -1;
             }
         }
         button_sample = pressed;
-        if (pressed && pressed_at >= 0 && now - pressed_at >= BOOT_HOLD_MS) {
+        if (!sticks3 && pressed && pressed_at >= 0 && now - pressed_at >= BOOT_HOLD_MS) {
             pressed_at = -1;
             show_white_until = 0;
             const bool speaker = audio_stream_toggle_speaker() == AUDIO_SOURCE_SPEAKER;
@@ -158,10 +175,10 @@ void app_main(void)
 
         const audio_indicator_status_t status = audio_stream_indicator_status();
         const stream_core_t state = status.stream;
-        if (short_press && status.connected) {
+        if (!sticks3 && playback_press && status.connected) {
             audio_protocol_request_stream(status.source);
             show_white_until = now + 1000;
-        } else if (short_press) {
+        } else if (!sticks3 && playback_press) {
             audio_stream_toggle_offline();
         }
         const led_mode_t next_mode = status_led_mode(&status);
@@ -174,7 +191,7 @@ void app_main(void)
             color = (now - speaker_flash_at) % 300 < 150 ? purple(LED_BRIGHT) : 0;
         }
         if (now < show_white_until && mode != LED_OFFLINE_PLAYING) color = 0x010101 * LED_BRIGHT;
-        if (color != previous_color) {
+        if (strip && color != previous_color) {
             ESP_ERROR_CHECK(led_strip_set_pixel(strip, 0, color >> 16, (color >> 8) & 0xff,
                                                color & 0xff));
             ESP_ERROR_CHECK(led_strip_refresh(strip));

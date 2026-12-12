@@ -94,6 +94,8 @@ int main(void)
     assert(offline_audio_status().total == 0);
     write_samples(stereo, second, sizeof(second));
     assert(offline_audio_status().used == 2 * OFFLINE_SECTOR);
+    offline_playback_status_t playback_status = offline_audio_playback_status();
+    assert(playback_status.count == 2 && playback_status.index == 0 && playback_status.total_bytes == sizeof(first));
     assert(offline_audio_begin(stereo, OFFLINE_SECTOR, false, NULL, 0) == STREAM_FULL);
     assert(offline_audio_format() == mono);
     memset(packet, 0xff, sizeof(packet));
@@ -105,12 +107,24 @@ int main(void)
     assert(!memcmp(first, packet, 2));
     assert(!offline_audio_toggle());
     assert(!offline_audio_is_playing());
+    playback_status = offline_audio_playback_status();
+    assert(!playback_status.playing && playback_status.played_bytes == 2);
     offline_audio_render(mono, packet, 2);
     assert(!memcmp(packet, (uint8_t[2]){0}, 2));
     assert(offline_audio_toggle());
     offline_audio_render(mono, packet, 2);
     assert(!memcmp(first + 2, packet, 2));
     assert(offline_audio_format() == stereo);
+    playback_status = offline_audio_playback_status();
+    assert(playback_status.index == 1 && playback_status.played_bytes == 0 && playback_status.format == stereo);
+    char track_name[OFFLINE_NAME_BYTES + 1];
+    uint32_t track_duration;
+    assert(offline_audio_track_info(1, track_name, &track_duration));
+    assert(!offline_audio_track_info(2, track_name, &track_duration));
+    assert(!offline_audio_select_track(2));
+    assert(offline_audio_next_track() && offline_audio_playback_status().index == 0);
+    offline_audio_pause();
+    assert(offline_audio_select_track(1) && offline_audio_is_playing());
     offline_audio_render(mono, packet, sizeof(packet));
     assert(!memcmp(packet, (uint8_t[4]){0}, sizeof(packet)));
     offline_audio_render(stereo, packet, sizeof(packet));
@@ -139,6 +153,8 @@ int main(void)
     uint8_t stored_name[OFFLINE_NAME_BYTES];
     assert(offline_audio_segment_name(0, stored_name) == sizeof(name) - 1);
     assert(!memcmp(stored_name, name, sizeof(name) - 1));
+    playback_status = offline_audio_playback_status();
+    assert(playback_status.count == 1 && !strcmp(playback_status.name, (const char *)name));
     uint8_t *name_checksum = flash + 4 * sizeof(uint32_t);
     *name_checksum ^= 1;
     reopen();
@@ -163,6 +179,8 @@ int main(void)
     write_samples(mono, first, sizeof(first));
     reopen();
     assert(offline_audio_segment_ms(0) == 25);
+    playback_status = offline_audio_playback_status();
+    assert(playback_status.format == (stereo | OFFLINE_FORMAT_OPUS) && playback_status.total_bytes == 1200 * 4);
     assert(offline_audio_segment_name(0, stored_name) == 0);
     assert(offline_audio_format() == stereo);
     assert(offline_audio_toggle());
@@ -199,6 +217,8 @@ int main(void)
     reopen();
     assert(offline_audio_status().used == OFFLINE_SECTOR);
     assert(offline_audio_segment_format(0) == stereo);
+    playback_status = offline_audio_playback_status();
+    assert(playback_status.count == 1 && playback_status.index == 0 && playback_status.format == stereo);
 
     uint8_t source[OFFLINE_SECTOR], copied[OFFLINE_SECTOR];
     for (size_t i = 0; i < sizeof(source); ++i) source[i] = (uint8_t)(i / 11);

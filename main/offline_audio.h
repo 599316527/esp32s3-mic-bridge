@@ -31,9 +31,23 @@ typedef struct {
     uint32_t total;
 } offline_status_t;
 
+typedef struct {
+    uint32_t format;
+    uint32_t played_bytes;
+    uint32_t total_bytes;
+    uint32_t index;
+    uint32_t count;
+    bool playing;
+    char name[OFFLINE_NAME_BYTES + 1];
+} offline_playback_status_t;
+
 offline_flash_t offline_board_flash(void);
 void offline_audio_init(offline_flash_t flash);
 offline_status_t offline_audio_status(void);
+offline_playback_status_t offline_audio_playback_status(void);
+bool offline_audio_track_info(uint32_t index, char name[OFFLINE_NAME_BYTES + 1], uint32_t *duration_ms);
+bool offline_audio_select_track(uint32_t index);
+bool offline_audio_next_track(void);
 uint32_t offline_audio_revision(void);
 uint32_t offline_audio_segment_size(uint32_t offset);
 uint32_t offline_audio_segment_ms(uint32_t offset);

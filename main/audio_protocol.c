@@ -21,6 +21,20 @@ void audio_protocol_request_stream(audio_source_t source)
 #endif
 }
 
+#if CONFIG_MICBRIDGE_STICKS3
+static atomic_uchar next_track_requests[AUDIO_SOURCE_SPEAKER];
+
+void audio_protocol_request_next_track(audio_source_t source)
+{
+    atomic_fetch_add(&next_track_requests[source], 1);
+}
+
+uint8_t audio_protocol_next_track_requests(audio_source_t source)
+{
+    return atomic_load(&next_track_requests[source]);
+}
+#endif
+
 uint8_t audio_protocol_stream_requests(audio_source_t source)
 {
 #ifdef ESP_PLATFORM

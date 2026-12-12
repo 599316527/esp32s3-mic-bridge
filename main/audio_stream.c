@@ -11,6 +11,10 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "usb_microphone.h"
+#if CONFIG_MICBRIDGE_STICKS3
+#include "sticks3_audio.h"
+#include "sticks3_speaker.h"
+#endif
 
 static stream_core_t stream;
 static audio_source_t owner;
@@ -30,6 +34,80 @@ static uint8_t usb_packet_read;
 static uint8_t usb_packet_write;
 static uint8_t usb_packet_count;
 static portMUX_TYPE usb_queue_mux = portMUX_INITIALIZER_UNLOCKED;
+
+#if CONFIG_MICBRIDGE_STICKS3
+enum { AUDIO_TICKS_PER_WAVEFORM_POINT = 4, WAVEFORM_HISTORY = STICKS3_WAVEFORM_POINTS * 4 };
+static sticks3_waveform_point_t waveform[WAVEFORM_HISTORY];
+static unsigned waveform_head;
+static unsigned waveform_ticks;
+static sticks3_waveform_point_t wave_bucket;
+static audio_source_t waveform_source;
+
+static void clear_waveform(void)
+{
+    memset(waveform, 0, sizeof(waveform));
+    waveform_head = waveform_ticks = 0;
+    wave_bucket = (sticks3_waveform_point_t){0};
+}
+
+static void record_waveform(const uint8_t *packet, size_t size)
+{
+    for (size_t i = 0; i < size; i += 2) {
+        const int16_t sample = (int16_t)(packet[i] | ((uint16_t)packet[i + 1] << 8));
+        if (sample < wave_bucket.low) wave_bucket.low = sample;
+        if (sample > wave_bucket.high) wave_bucket.high = sample;
+    }
+    if (++waveform_ticks == AUDIO_TICKS_PER_WAVEFORM_POINT) {
+        waveform[waveform_head] = wave_bucket;
+        waveform_head = (waveform_head + 1) % WAVEFORM_HISTORY;
+        waveform_ticks = 0;
+        wave_bucket = (sticks3_waveform_point_t){0};
+    }
+}
+
+void audio_stream_sticks3_view(sticks3_audio_view_t *view, sticks3_waveform_speed_t speed)
+{
+    audio_stream_lock();
+    view->offline_mode = selected_source == AUDIO_SOURCE_OFFLINE;
+    view->bluetooth = selected_source == AUDIO_SOURCE_BLE;
+    if (view->offline_mode) view->offline = offline_audio_playback_status();
+    view->format = audio_stream_format(selected_source);
+    view->loaded_seconds = stream_audio_loaded_seconds(&stream);
+    view->compressed = stream.state != STREAM_IDLE && stream_audio_is_compressed();
+    static const unsigned points_per_column[] = {
+        [STICKS3_WAVE_SLOW] = 4, [STICKS3_WAVE_MEDIUM] = 2, [STICKS3_WAVE_FAST] = 1,
+    };
+    const unsigned span = points_per_column[speed];
+    unsigned cursor = (waveform_head + WAVEFORM_HISTORY - STICKS3_WAVEFORM_POINTS * span) % WAVEFORM_HISTORY;
+    for (unsigned x = 0; x < STICKS3_WAVEFORM_POINTS; x++) {
+        sticks3_waveform_point_t point = {0};
+        for (unsigned i = 0; i < span; i++) {
+            if (waveform[cursor].low < point.low) point.low = waveform[cursor].low;
+            if (waveform[cursor].high > point.high) point.high = waveform[cursor].high;
+            if (++cursor == WAVEFORM_HISTORY) cursor = 0;
+        }
+        view->waveform[x] = point;
+    }
+    audio_stream_unlock();
+}
+
+static bool select_sticks3_track(uint32_t index, bool next)
+{
+    audio_stream_lock();
+    const bool selected = selected_source == AUDIO_SOURCE_OFFLINE &&
+        (next ? offline_audio_next_track() : offline_audio_select_track(index));
+    if (selected) clear_waveform();
+    const uint32_t format = selected ? offline_audio_format() : 0;
+    const bool profile_changed = selected && audio_stream_format(AUDIO_SOURCE_OFFLINE) != format;
+    if (profile_changed) atomic_store(&formats[AUDIO_SOURCE_OFFLINE], format);
+    audio_stream_unlock();
+    if (profile_changed) usb_microphone_schedule_profile();
+    return selected;
+}
+
+bool audio_stream_sticks3_select_track(uint32_t index) { return select_sticks3_track(index, false); }
+bool audio_stream_sticks3_next_track(void) { return select_sticks3_track(0, true); }
+#endif
 
 static bool select_offline_format(void)
 {
@@ -323,20 +401,29 @@ void audio_stream_clock(void)
     if (connected[AUDIO_SOURCE_USB] && esp_timer_get_time() - last_usb_activity > 90000000) {
         profile_changed = set_connected(AUDIO_SOURCE_USB, false);
     }
+    const uint32_t output_format = selected_source == AUDIO_SOURCE_OFFLINE ?
+        audio_stream_format(AUDIO_SOURCE_OFFLINE) : stream.format;
+    const size_t packet_bytes = AUDIO_FORMAT_RATE(output_format) * AUDIO_FORMAT_CHANNELS(output_format) * 2u / 1000u;
     if (selected_source == AUDIO_SOURCE_OFFLINE) {
-        const uint32_t format = audio_stream_format(AUDIO_SOURCE_OFFLINE);
         if (usb_microphone_source_ready(AUDIO_SOURCE_OFFLINE)) {
-            offline_audio_render(format, packet, AUDIO_FORMAT_RATE(format) * AUDIO_FORMAT_CHANNELS(format) * 2u / 1000u);
+            offline_audio_render(output_format, packet, packet_bytes);
             const uint32_t next = offline_audio_format();
-            if (next != format) {
+            if (next != output_format) {
                 atomic_store(&formats[AUDIO_SOURCE_OFFLINE], next);
                 profile_changed = true;
             }
         }
     } else {
-        stream_audio_render(&stream, packet,
-            AUDIO_FORMAT_RATE(stream.format) * AUDIO_FORMAT_CHANNELS(stream.format) * 2u / 1000u);
+        stream_audio_render(&stream, packet, packet_bytes);
     }
+#if CONFIG_MICBRIDGE_STICKS3
+    if (waveform_source != selected_source) {
+        clear_waveform();
+        waveform_source = selected_source;
+    }
+    if (selected_source != AUDIO_SOURCE_OFFLINE || offline_audio_is_playing()) record_waveform(packet, packet_bytes);
+    sticks3_speaker_feed(packet, packet_bytes, output_format);
+#endif
     if (stream.usb_active) {
         portENTER_CRITICAL(&usb_queue_mux);
         if (usb_packet_count == 8) {

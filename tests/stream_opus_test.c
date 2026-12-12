@@ -80,16 +80,27 @@ int main(void)
     const uint32_t prefill = stream.prefill_bytes;
     assert(prefill == OFFLINE_OPUS_HEADER + 51 * packet);
     assert(stream_core_append(&stream, long_track, prefill, 0) == STREAM_OK);
+    assert(stream_audio_loaded_seconds(&stream) == 1);
     assert(stream_core_arm(&stream) == STREAM_OK);
     for (unsigned i = 0; i < 1100 && !stream.underruns; i++) {
         opus_tick(&stream, output, sizeof(output));
     }
     assert(stream.state == STREAM_BUFFERING && stream.underruns == 1 && stream.played == prefill);
+    assert(stream_audio_loaded_seconds(&stream) == 1);
     assert(stream_core_append(&stream, long_track + prefill, sizeof(long_track) - prefill, prefill) == STREAM_OK);
     for (unsigned i = 0; i < 100 && stream.state != STREAM_DONE; i++) {
         opus_tick(&stream, output, sizeof(output));
     }
     assert(stream.state == STREAM_DONE && stream.played == sizeof(long_track) && stream.underruns == 1);
+
+    write32(long_track, 312);
+    write32(long_track + 4, 47999);
+    assert(stream_audio_begin(&stream, prefill, format, true) == STREAM_OK);
+    assert(stream_core_append(&stream, long_track, prefill - packet, 0) == STREAM_OK);
+    assert(stream_audio_loaded_seconds(&stream) == 0);
+    assert(stream_core_append(&stream, long_track + prefill - packet, packet, prefill - packet) == STREAM_OK);
+    assert(stream_audio_loaded_seconds(&stream) == 0);
+    stream_core_stop(&stream);
 
     assert(stream_audio_begin(&stream, sizeof(short_track), format, true) == STREAM_OK);
     short_track[0] = 0xff;
@@ -104,5 +115,11 @@ int main(void)
     assert(stream_core_arm(&stream) == STREAM_OK);
     stream_audio_render(&stream, output, sizeof(output));
     assert(memcmp(output, short_track, sizeof(output)) == 0 && stream.state == STREAM_DONE);
-    puts("stream_opus: prefill, priming, pause, underrun recovery, ring wrapping, and PCM fallback passed");
+    const uint32_t loaded = 147 * 48000 * 2 * 2;
+    assert(stream_audio_begin(&stream, loaded + 192000, format, false) == STREAM_OK);
+    stream.received = loaded;
+    assert(stream_audio_loaded_seconds(&stream) == 147);
+    stream_core_stop(&stream);
+    assert(stream_audio_loaded_seconds(&stream) == 0);
+    puts("stream_opus: loaded duration, prefill, priming, pause, underrun recovery, ring wrapping, and PCM fallback passed");
 }

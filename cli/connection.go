@@ -43,6 +43,13 @@ func (d *daemon) open(ctx context.Context) (audioStatus, error) {
 	return s, nil
 }
 
+func readNextTrackRequest(l link) (byte, bool, error) {
+	if device, ok := l.(interface{ nextTrackRequest() (byte, bool, error) }); ok {
+		return device.nextTrackRequest()
+	}
+	return 0, false, nil
+}
+
 func (d *daemon) initialize(l link) (audioStatus, error) {
 	s, err := readStatus(l, d.Transport)
 	if err != nil {
@@ -79,8 +86,13 @@ func (d *daemon) initialize(l link) (audioStatus, error) {
 	if err != nil {
 		return s, fmt.Errorf("read device play button: %w", err)
 	}
+	next, canSkip, err := readNextTrackRequest(l)
+	if err != nil {
+		return s, fmt.Errorf("read device next track button: %w", err)
+	}
 	d.firmware, d.sampleRate, d.channels = firmware, s.SampleRate, s.Channels
 	d.buttonCount, d.buttonReady = count, supported
+	d.nextCount, d.nextReady = next, canSkip
 	return s, nil
 }
 
@@ -90,6 +102,7 @@ func (d *daemon) closeLink() {
 		d.link = nil
 	}
 	d.buttonReady = false
+	d.nextReady = false
 }
 
 func (d *daemon) updateConnection(ctx context.Context) {
@@ -127,6 +140,16 @@ func (d *daemon) updateConnection(ctx context.Context) {
 		}
 		attempts = 0
 		count, supported, err := d.link.streamRequest()
+		skip := false
+		if err == nil && d.nextReady {
+			next, canSkip, nextErr := readNextTrackRequest(d.link)
+			skip = nextErr == nil && canSkip && next != d.nextCount
+			if nextErr == nil {
+				d.nextCount, d.nextReady = next, canSkip
+			} else {
+				err = nextErr
+			}
+		}
 		if !supported && err == nil && !d.streamActive {
 			_, err = readStatus(d.link, d.Transport)
 		}
@@ -138,6 +161,16 @@ func (d *daemon) updateConnection(ctx context.Context) {
 		d.buttonReady, d.buttonCount = supported, count
 		active := d.streamActive
 		d.mu.Unlock()
+		if skip && active {
+			targets, err := connectedTargets("")
+			if err != nil {
+				d.reportEvent(err)
+			} else {
+				for _, result := range eachDevice(ctx, targets, request{Command: "next"}) {
+					d.reportEvent(result.err)
+				}
+			}
+		}
 		if pressed {
 			if active {
 				targets, err := connectedTargets("")

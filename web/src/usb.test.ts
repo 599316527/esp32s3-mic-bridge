@@ -26,6 +26,8 @@ test.each([
   let preload = stereo ? 1 : configurable ? 2 : 3;
   let slowFirmwareRead = false;
   let reportedVersion: string | undefined = "0.1.10";
+  let nextTrackCount = 0;
+  const hasNextTrack = esp32 && configurable;
   const link = {
     vendorId, productId, serialNumber: "DEADBEEF1234", deviceVersionSubminor: 5,
     configuration: { interfaces: [
@@ -49,6 +51,9 @@ test.each([
       }
       if (request.request === 0x49 && stereo) {
         return { status: "ok", data: new DataView(Uint8Array.of(configuredChannels).buffer) };
+      }
+      if (request.request === 0x4c && hasNextTrack) {
+        return { status: "ok", data: new DataView(Uint8Array.of(nextTrackCount).buffer) };
       }
       if (request.request !== 0x40) return { status: "stall" };
       const data = new DataView(new ArrayBuffer(40));
@@ -175,7 +180,10 @@ test.each([
         timer.mockRestore();
       }
     }
-    const connected = await connect(target, () => { disconnected = true; }, "0.2.0");
+    let notifyNextTrack!: () => void;
+    const nextTrack = new Promise<void>(resolve => { notifyNextTrack = resolve; });
+    const connected = await connect(target, () => { disconnected = true; }, "0.2.0", false, undefined, undefined,
+      hasNextTrack ? notifyNextTrack : undefined);
     expect(connected.sampleRate).toBe(rate);
     expect(switched).toBe(esp32);
     expect(connected.supportsSampleRate).toBe(configurable);
@@ -196,6 +204,10 @@ test.each([
     expect(peerRestarts).toBe(1);
     await prepare(connected, samples.buffer, stereo ? 1 : configurable ? 2 : 3, new AbortController().signal, () => {});
     expect(received).toEqual(samples);
+    if (hasNextTrack) {
+      nextTrackCount++;
+      await nextTrack;
+    }
     unplug();
     expect(disconnected).toBe(true);
     reportedVersion = undefined;

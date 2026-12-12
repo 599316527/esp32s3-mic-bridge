@@ -99,6 +99,12 @@ async function openUsbDevice(usb: USB, device: USBDevice, onDisconnect: () => vo
         };
         return result.data;
       },
+      async readNextTrackRequest(): Promise<DataView | undefined> {
+        const result = await device.controlTransferIn(request(0x4c), 1);
+        if (result.status === "stall") return undefined;
+        if (result.status !== "ok" || !result.data) throw new UsbConnectionError(messages.errors.usbTransferFailed);
+        return result.data;
+      },
       async readStore(): Promise<DataView | undefined> {
         const result = await device.controlTransferIn(request(0x4a), 20);
         if (result.status === "stall") return undefined;
